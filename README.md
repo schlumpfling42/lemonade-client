@@ -18,7 +18,7 @@ START -> memory -> analyze -> agent                            memory = summariz
                         --(skill_<name> call)---> skill-<name> -> agent   one subgraph per skill file, see Skills
                         --(no tool calls)-------> END                  (also after 12 tool rounds in one turn)
 
-skill-coding = start -> environment -> roadmap (is the goal big?) -> pickFiles (none for a new project) -> gather -> plan 
+skill-coding = start -> environment -> fresh (a new project skips the roadmap) -> roadmap (is the goal big?) -> pickFiles (none for a new project) -> gather -> plan 
          -> (pause: you approve the plan; a comment goes to revise: a question is answered, a change makes a new plan)
          -> setup (a failed command: back to plan with what failed) -> edit (per file) -> verify (-> fix) -> report
          -> (no code changed: explain why and what to do) -> answer
@@ -262,8 +262,9 @@ a template):
 
 **Templates** (`prompt`, `question`, `result`, the texts in `branch` and `set`): `{{var}}`,
 `{{var.field}}` and `{{input.<name>}}`, plus the built-ins `{{goal}}` (the call's arguments as
-text), `{{folder}}` (the trusted folder), `{{environment}}` (OS, shell and tool versions) and `{{knowledge}}` (what the client knows about this kind of
-work: matching recipes and earlier failures, see [Know-how](#know-how-recipes-and-lessons); empty when nothing matches). Values
+text: one `name: value` line each, or the value alone when the call has one text argument), `{{folder}}` (the trusted folder), `{{environment}}` (OS, shell and tool versions) and `{{knowledge}}` (what the client knows about this kind of
+work: matching recipes and earlier failures, see [Know-how](#know-how-recipes-and-lessons); empty when nothing matches) and `{{projectMap}}` (one line
+per file of the trusted folder, with the files of projects the goal does not name left out; computed only when a node reads it). Values
 are inserted as text; there are no expressions. A variable must be an input, a built-in, or set by an
 earlier node's `output` or `set` on **every** path to the node that uses it.
 
@@ -531,16 +532,80 @@ In VS Code the launch entries **Chat (Lemonade)** and **Chat (GAIA)** (and **CLI
 A small local model does not know the current way to do things, and every token it reads costs time, so the client keeps what it knows apart from
 the conversation and gives a job only the part that matches its goal (`KnowledgeBook`):
 
-- **Recipes** are Markdown files with a header (`---\nkeywords: new spring boot project, spring initializr\n---`) and the know-how as text. The built-in ones are
-  in `net/rka/ai/agent/recipes`, yours in `~\chat\recipes` (the same file name replaces a built-in). A recipe matches a goal that contains one of its keyword
-  phrases (whole words, case and separators ignored); at most two go in. The built-in `spring-boot-new` says: generate the project with Spring Initializr
-  (one `curl.exe` and `Expand-Archive` setup command, the Gradle wrapper brings Gradle; Maven when the request says so), keep `bootVersion=4.2.0`, and gives the controller and the Spring Boot 4
-  test (`@WebMvcTest` moved to `org.springframework.boot.webmvc.test.autoconfigure`) that were tried in a real build. Without it the model planned to download Maven from a mirror and wrote Spring Boot 3 imports.
-- **Lessons** are written by the client when something fails (a setup command that did not run), in `~\chat\lessons.json` (at most 100). A lesson comes back
-  for a goal that shares at least two of its significant words, in front of the recipes, so the same mistake is not planned again.
+- **Recipes** are Markdown files with a header and the know-how as text. The built-in ones are in `net/rka/ai/agent/recipes`, yours in `~\chat\recipes` (the
+  same file name replaces a built-in). The header says when a recipe is for a job, so a new framework is a new file, not new code:
 
-Where it goes: the plan, the revision, the edit and the repair get it as the part `KNOWLEDGE` of their opening (at most 4,500 characters), and the free route as the
-variable `{{knowledge}}`. What else is left out of a job to keep it small:
+  ```
+  ---
+  keywords: webflux, spring webflux, reactive            (phrases of the goal: whole words, case and separators ignored)
+  build: spring-boot-starter-webflux                     (text of the project's build file: build.gradle, pom.xml, package.json, ...)
+  unless: jpa, spring-boot-starter-data-jpa              (a sign of the alternative, in the goal or the build file, rules it out)
+  imports: reactor.core.publisher.Mono, reactor.core.publisher.Flux, ...   (the framework's classes, for the imports a change needs)
+  steps: plan                                            (optional: only the plan and its revision get it, not the edits and repairs)
+  ---
+  ```
+
+  A recipe matches by its keywords **or** by what the project is made of: a feature in a WebFlux project gets the reactive know-how without the goal saying
+  "reactive" (the build file read is the folder's, or that of the folder in it the goal names). At most three go in, best first. The built-ins:
+  `spring-boot-new` (generate the project with Spring Initializr: one `curl.exe` and `tar.exe` setup command, `dependencies=web` or `webflux`, the Gradle
+  wrapper brings Gradle, `bootVersion=4.2.0`), the web stacks `spring-mvc` and `spring-webflux` (controller and Spring Boot 4 tests: `@WebMvcTest` moved to
+  `org.springframework.boot.webmvc.test.autoconfigure`, `@WebFluxTest` to `...webflux.test.autoconfigure`, `@AutoConfigureWebTestClient` to
+  `...webtestclient.autoconfigure`), and the data stacks `spring-boot-jpa` and `spring-boot-r2dbc` (R2DBC creates no tables: a `schema.sql`; `@Table` without a
+  name, since `@Table("product")` is quoted and H2 keeps it in upper case). Each was tried in a real Boot 4.2.0 build. Without them the model planned to
+  download Maven from a mirror and wrote Spring Boot 3 imports. Their examples use a neutral domain (Product, name, category), never the one of a test
+  run: with Book and author as the example, a plan for "a Book feature" added a search by author nobody had asked for, twice in a row. A derived query is
+  only for a request that asks to search or filter, and a test of a filter makes one item that matches and one that does not (`exists()` and
+  `doesNotExist()`): a test that only found the matching book also passed with the filter taken out.
+- **Lessons** are written by the client when a setup command ran and failed, in `~\chat\lessons.json` (at most 100). A lesson comes back for a goal that
+  shares at least two of its significant words, in front of the recipes, so the same mistake is not planned again. A command the client refused before it
+  ran is no lesson (it says something about the client, which changes): two such lessons stayed in every plan after the check that refused them was fixed,
+  and the model doubted the recipe's own command because of them. A lesson is forgotten when the same command later works.
+- **Which steps get what**: the plan (and its revision) gets the lessons and every matching recipe; the edits and repairs neither the lessons nor a recipe
+  marked `steps: plan` (`spring-boot-new`: how the project is made is done once the setup ran). An edit of a new project's controller carried 4,000
+  characters of both before.
+
+The data recipes give the dependency lines, the entity, repository, service, controller and integration test, with the warnings that Spring Boot 4 uses
+Jackson 3 (a test must not use `ObjectMapper`) and that the tests of a class share one database (assert on what the test made, not on a count). The
+creation recipe's keywords are creation phrases only ("create a spring boot"), so a feature goal does not get the setup command.
+
+Where it goes: the plan, the revision, the edit and the repair get it as the part `KNOWLEDGE` of their opening (at most 7,500 characters), and the free route as the
+variable `{{knowledge}}`. What else is left out of a job to keep it small, and what it keeps for the next change:
+
+- A change that follows others in the same job is told what they made: under each file created or changed so far the job lists its **members** (the type, its
+  constructors and its non-private methods, `JavaApi`), so a controller is written against the service's real method names and not the names the plan's intents
+  guessed. A role the request names (a "repository") is not dead code even when no plan intent mentions the class (`unusedCreations`).
+- A request whose answer is **one call** (`write_code` of an edit or a repair, `submit_plan`, the analysis of a message) is sent with
+  `parallel_tool_calls: false` (`SingleCall`): the server's parser takes that call and ends the answer. Without it the model sometimes wrote its call again
+  and again until the limit cut it: three repairs ran 2,500 tokens (167 s each) for a fix that was whole after a third of them. Everywhere else parallel calls
+  stay on (the chat agent reads several files in one answer).
+- The **output limit** of a call that writes code is set before the call from the code it writes (`OutputBudget`): 1,000 tokens for the thinking plus the
+  replaced section, which may grow by half (about three characters a token), or a typical size for a new file (6,000 characters) or a new part (2,500);
+  at least 1,500, at most `CODING_WRITE_MAX_TOKENS` (default the model's limit, 8,192). A repair of a 40-line test gets about 1,900. An answer still cut off with no whole call is sent
+  once more with twice the limit.
+- The lines a **patch** adds are indented like the lines they sit between, in the file's own indentation (`TextPatch`: tabs in a file that indents with
+  tabs). They were always spaces, and an author search mixed four-space lines into a Spring Initializr project.
+- The plan of a **new project** gets no "likely places": what matches its words is in other projects (a WebFlux creation got 4,000 characters of this
+  program's own tests about WebFlux recipes).
+- Every Java change, a **patch** of the plan too, gets the imports it needs without a model (`JavaImports`, annotations included), looked up in this order:
+  the project's classes; what the project's files already import; the `imports:` of the job's recipes; the JDK and this program's class path. The project's
+  libraries are not on that class path, so `@RequestParam` or `Mono` come from the first three, and Spring's `@Component` wins over `java.awt.Component`.
+  A missing `import java.util.List;` once cost a repair of four minutes, which then rolled the job back. Imports the file does not use are taken out (a
+  test once imported `lombok.Getter` in a project without Lombok, and the build failed on that line alone).
+- A **failing test** is repaired with what its JUnit XML report says (`TestReports`): the assertion message and the error lines of the application's log, tied
+  to the test method. The console of a failed reactive test said only `AssertionError at BookControllerTest.java:29`; the repair had nothing to go on and the
+  job was rolled back.
+- A **method the build cannot find on a library type** (`cannot find symbol: method expectBody()`, `location: interface BodyContentSpec`) is repaired with what
+  that type really has: its class file is found in the build tool's cache (`~/.gradle/caches/modules-2`, `~/.m2/repository`) and its public methods are listed
+  with their parameters and what they return (`LibraryApi`; the class names of the cached jars are indexed once, 2.5 s for 730 jars). A reactive test
+  chained `.expectBody()` after a body assertion in three runs, and each repair guessed again.
+- A **tool call written as text** in the model's template form (`write_code<|content_invoke_tool_json|>{"name":"write_code","args":{...}}`), for a tool the
+  request offered, is taken as the call (`TextToolCalls`, for every model call); written twice, the last whole one counts. The server writes an answer
+  that way when the limit cut it in the middle of a repeated call; with one call per request (above) that should not happen any more, so this is the
+  fallback.
+- A goal that asks for a **new project** goes past the roadmap (the skill's branch `fresh`): it is one plan. A plan that writes files into a folder that does not
+  exist yet and builds them with a build tool, but has no setup command and no build file, is sent back (`PlanValidator.unmadeProject`).
+- The roadmap splits a goal only when it asks for separate features: one feature with its usual parts (entity, repository, service, controller, test) is one
+  job. Asked four times each, the Book and author-search goals were split 2 and 1 times before that sentence, never after it.
 
 - A goal that asks for a **new project** picks no files (nothing to read, no model call), and a trusted folder that holds **several projects** is mapped as
   one line per project, with the files of the projects the goal names only. (A new project in `C:\Data\Projects` used to get 400 files of another project.)
@@ -552,7 +617,8 @@ variable `{{knowledge}}`. What else is left out of a job to keep it small:
   run; then the build of the project that holds its files is used (`VerifyDefaults.detectNear`). Taking the trusted folder's files for the default
   once compiled every Java file of a folder of projects with one `javac` line, too long for Windows. A request that fits in about six changes is planned
   whole, with its test; only a bigger one is planned in increments.
-- A **failed setup command** does not end the job: the plan is made again with what failed (up to three plans). A build error in Maven's form
+- A **failed setup command** does not end the job: the plan is made again with what failed (up to three plans). A command whose output holds a PowerShell error
+  record (`CategoryInfo`, `FullyQualifiedErrorId`) failed too, even with exit code 0 (an `Expand-Archive` that threw before a `Remove-Item` that worked). A build error in Maven's form
   `[ERROR] /path/File.java:[6,52] message` is tied to its file like javac's, so the repair can work on it.
 - On Windows a command runs from a temporary script (`powershell.exe -File`): `-Command` loses double quotes and `-EncodedCommand` is refused by
   endpoint protection as soon as the command downloads something.
@@ -610,7 +676,7 @@ or brackets can be run once but not trusted).
 | The application | `app_status` (model, whether a turn runs, the open conversation, waiting questions, the held call, the hold boxes), `log_tail` (the readable log or the span file), `skills_list` |
 | Conversations | `conversations_list`, `conversation_get` (all messages with their tool calls and results, summary, facts), `conversation_new`, `conversation_open`, `conversation_rename`, `conversation_delete` |
 | A turn | `message_send` (types and sends as you would; the turn runs in the background), `turn_wait` (until the turn is over, a question waits or a call is held), `turn_stop` |
-| The calls to the model | `traffic_list`, `traffic_call` (settings, whole request, tools, whole answer), `holds_set` (hold every request / every answer), `traffic_held` (the call that waits, as editable text), `traffic_release` (go on, optionally with your edited text), `traffic_cancel` |
+| The calls to the model | `traffic_list`, `traffic_call` (settings, whole request, tools, whole answer), `holds_set` (hold every request / every answer), `traffic_held` (the call that waits, as editable text), `traffic_release` (go on, optionally with your edited text), `traffic_retry` (a held answer that is not good enough is thrown away and its request, as it was or edited, is sent again as a new call), `traffic_cancel`. The calls of a conversation are numbered on from the ones it already has, across restarts |
 | Questions for you | `approvals_pending` (a command or tool call, a plan, a skill's question, a drafted skill), `approval_answer` (`run`, `always`; `decision`, `comment`; `choice`; ...) |
 | Settings and memory | `settings_get`, `settings_set` (trusted folder and commands, global or of the conversation), `memory_get`, `context_reset` |
 
@@ -818,7 +884,8 @@ files are worked on **by their parts**:
   sections that the list would cost more than reading shows only its classes with their part counts;
   `outline(path, section)` lists the parts of one.
 - `readSection(path, section)` reads one section. The id may be shortened when that is unambiguous (`Foo.run`,
-  `run()`); the result starts with the md5.
+  `run()`); the result starts with the md5. The file's own name as the section (`readSection(build.gradle, build.gradle)`) reads a short file whole:
+  that was an error before, and a study needed a second round to read a 28-line build file as `block 1` and `block 2`.
 - `editSection(path, section, newText, md5, mode)` changes it: `replace` (default; empty text deletes the
   section), `before`, `after`, or `add` with the class's id as the section. `add` uses the class's list of
   sections, each with a kind (field, constructor, method, nested class, ...) and a first and last line: the new

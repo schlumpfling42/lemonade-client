@@ -243,6 +243,11 @@ final class WireView extends VBox {
     }
 
     /** The calls of a conversation: those of this run, and before them those kept on disk. */
+    /** The highest number of a call the conversation has (its saved traffic included), 0 when none. */
+    int lastNumber(String id) {
+        return calls(id).stream().mapToInt(c -> c.n).max().orElse(0);
+    }
+
     private ObservableList<Call> calls(String id) {
         return byConversation.computeIfAbsent(id, key -> {
             ObservableList<Call> loaded = FXCollections.observableArrayList();
@@ -496,6 +501,26 @@ final class WireView extends VBox {
             return "The answer is used.";
         }
         throw new IllegalArgumentException("No call is held.");
+    }
+
+    /**
+     * For a held answer: it is thrown away and its request is sent again, as it was or as {@code requestText} (the request's text format).
+     * The call is marked in the list, and the request goes out as a new call.
+     */
+    String sendAgain(String requestText) {
+        if (responseAnswer == null) throw new IllegalArgumentException("No answer is held (a held request is changed with traffic_release).");
+        ChatRequest again = requestText == null || requestText.isBlank() ? null : WireCodec.parseRequest(requestText, shownRequest);
+        CompletableFuture<ChatResponse> answer = responseAnswer;
+        responseAnswer = null;
+        setResponseControls(false);
+        responseArea.setEditable(false);
+        if (live != null) {
+            live.line += " · thrown away, sent again";
+            list.refresh();
+            save(live.conversation);
+        }
+        answer.completeExceptionally(new net.rka.ai.agent.ModelGate.SendAgain(again));
+        return again == null ? "The answer was thrown away; the same request is sent again." : "The answer was thrown away; your request is sent.";
     }
 
     /** Like the Cancel button of the held call. */

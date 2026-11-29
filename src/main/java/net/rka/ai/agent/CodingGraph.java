@@ -147,6 +147,11 @@ public final class CodingGraph {
     /** The plan thinks less than the checks of it: with the know-how in front of it a plan at medium effort spent 2,000 tokens (2.5 minutes) thinking, twice. */
     /** The edit and the repair write code the plan and the know-how already shaped: a medium effort made a repair think for 2,400 tokens (three minutes) three times. */
     private static final String WRITE_EFFORT = net.rka.ai.config.Env.get("CODING_WRITE_EFFORT", "low");
+    /**
+     * The most tokens one call that writes code may use. Each call's own limit is set below it from the code it writes
+     * ({@link OutputBudget}), and the call ends after its one call ({@link SingleCall}).
+     */
+    private static final int WRITE_MAX_TOKENS = Integer.parseInt(net.rka.ai.config.Env.get("CODING_WRITE_MAX_TOKENS", String.valueOf(Agent.maxOutputTokens())));
     private static final String PLAN_EFFORT = net.rka.ai.config.Env.get("CODING_PLAN_EFFORT", "low");
     private static final String SUCCESS = "success";
     private static final String FAILED = "failed";
@@ -262,7 +267,7 @@ public final class CodingGraph {
 
     /** The project's files as the job reads and writes them: Java files in memory, others on disk. */
     private ProjectFiles files(State state) {
-        return new ProjectFiles(state.workFolder(), workspaces);
+        return new ProjectFiles(state.workFolder(), workspaces, KnowledgeBook.shared().knownTypes(state.codingGoal(), state.workFolder()));
     }
 
     // ---- environment ----
@@ -500,9 +505,13 @@ public final class CodingGraph {
             code.append("Code the research read, whole parts as they are now (a change names the section by its id; copy the lines of a patch from this code):\n\n")
                     .append(readWhole).append("\n\n");
         }
-        // The places the goal is about, with their code: what the plan is made from, besides the outlines
-        List<Locator.Candidate> found = new ArrayList<>(workspaces.workspace(state.workFolder()).map(workspace -> Locator.find(workspace, state.codingGoal(), MAX_PLACES)).orElse(List.of()));
-        found.addAll(Locator.findInTextFiles(state.workFolder(), state.codingGoal(), MAX_PLACES));
+        // The places the goal is about, with their code: what the plan is made from, besides the outlines. A new project has none yet: what
+        // matches its words is in other projects (a WebFlux creation got 4,000 characters of this program's own tests about WebFlux recipes)
+        List<Locator.Candidate> found = new ArrayList<>();
+        if (!looksLikeNewProject(state.codingGoal())) {
+            found.addAll(workspaces.workspace(state.workFolder()).map(workspace -> Locator.find(workspace, state.codingGoal(), MAX_PLACES)).orElse(List.of()));
+            found.addAll(Locator.findInTextFiles(state.workFolder(), state.codingGoal(), MAX_PLACES));
+        }
         found.sort(java.util.Comparator.comparingInt(Locator.Candidate::score).reversed());
         String places = Locator.render(found.subList(0, Math.min(MAX_PLACES, found.size())), MAX_PLACES_CHARS);
         if (!places.isBlank()) {
@@ -715,7 +724,7 @@ public final class CodingGraph {
             if (name.matches(".*(Test|Tests|IT|Main|App|Application)$") || name.equals("package-info") || name.equals("module-info")
                     || change.file().replace('\\', '/').contains("src/test/")) continue;
             java.util.regex.Pattern word = java.util.regex.Pattern.compile("\\b" + java.util.regex.Pattern.quote(name) + "\\b");
-            boolean named = word.matcher(text).find();
+            boolean named = word.matcher(text).find() || requested(state, name);
             for (Change other : plan.changes()) {
                 if (other != change && (word.matcher(other.intent()).find() || word.matcher(other.section()).find()
                         || word.matcher(other.patch()).find() || word.matcher(other.anchor()).find())) named = true;
@@ -727,6 +736,16 @@ public final class CodingGraph {
             }
         }
         return problems;
+    }
+
+    /**
+     * Whether the request asks for this kind of class: its last word ({@code Repository} of {@code BookRepository}) is in the goal ("a JPA repository,
+     * a service and a REST controller"). A class the user asked for is not dead code, whatever the other intents say; the check is for classes nobody asked for.
+     */
+    static boolean requested(State state, String className) {
+        String[] words = className.split("(?<=[a-z0-9])(?=[A-Z])");
+        String role = words[words.length - 1].toLowerCase(java.util.Locale.ROOT);
+        return role.length() >= 4 && state.codingGoal().toLowerCase(java.util.Locale.ROOT).contains(role);
     }
 
     /** Whether the plan only creates files, all in one folder that does not exist yet: a new project. */
@@ -1031,16 +1050,16 @@ public final class CodingGraph {
             } catch (RuntimeException e) {
                 return Map.of(State.CODING_STOP_REASON, reason(TOOL_ERROR, e));
             }
-            if (!ranWithExitCodeZero(result)) {
+            if (!ranWithExitCodeZero(result) || hidesAnError(result)) {
                 String failed = "the setup command " + CodingPlan.describe(command) + " failed: " + oneLine(result, 400);
-                KnowledgeBook.shared().learn(state.codingGoal(), "A setup command failed: " + CodingPlan.describe(command) + " -> " + oneLine(result, 200)
-                        + ". Plan another way to get the same result.");
+                KnowledgeBook.shared().learn(state.codingGoal(), KnowledgeBook.setupLesson(CodingPlan.describe(command), oneLine(result, 200)));
                 // The job used to stop here with nothing done. The plan is made again, with what failed, up to three plans in all
                 if (state.codingPlanRounds() < MAX_PLAN_ROUNDS_AFTER_SETUP) {
                     return Map.of(State.CODING_REVISION_REASON, SETUP_FAILED + failed + ". Plan again without relying on it: another way to get the same result, or leave that setup out.");
                 }
                 return Map.of(State.CODING_STOP_REASON, failed);
             }
+            KnowledgeBook.shared().worked(CodingPlan.describe(command)); // a lesson that this command fails is wrong now
         }
         return Map.of(State.CODING_SETUP_DONE, 1);
     }
@@ -1162,13 +1181,23 @@ public final class CodingGraph {
             try {
                 ProjectFiles files = files(state).fresh();
                 Path file = WorkFolder.resolveInside(state.workFolder(), change.file());
-                files.writeString(file, applyToText(file.getFileName().toString(), files.readString(file), change, ""));
+                String patched = applyToText(file.getFileName().toString(), files.readString(file), change, "");
+                // The imports a patch needs (List in a new repository method) are added like for a written change, from its added lines
+                files.writeString(file, withImports(files, change.file(), patched, addedLines(change.patch())));
                 ledger = ledger.with(i, Ledger.Status.APPLIED, "");
             } catch (ApplyFailure | IOException | RuntimeException e) {
                 ledger = failed(ledger, i, e.getMessage() == null ? "the patch could not be applied" : e.getMessage());
             }
         }
         return ledger;
+    }
+
+    /** The lines a diff adds (without the plus), or the whole text when it has none. */
+    static String addedLines(String patch) {
+        if (patch == null) return "";
+        String added = patch.lines().filter(l -> l.startsWith("+") && !l.startsWith("+++")).map(l -> l.substring(1))
+                .collect(java.util.stream.Collectors.joining("\n"));
+        return added.isBlank() ? patch : added;
     }
 
     /** The pending changes to the file of the change at {@code index} (it first), in plan order; a new file is alone. */
@@ -1201,7 +1230,8 @@ public final class CodingGraph {
             for (int attempt = 1; attempt <= limits.editAttempts() && blocks.isEmpty(); attempt++) {
                 AiMessage reply;
                 try {
-                    reply = askResponse(JobPhase.EDIT, state, instructions, togetherPrompt(state, plan, ledger, group, problem), WRITE_EFFORT, null, EditFunction.spec()).aiMessage();
+                    reply = askResponse(JobPhase.EDIT, state, instructions, togetherPrompt(state, plan, ledger, group, problem), WRITE_EFFORT,
+                            writeLimit(files(state), needText.stream().map(i -> plan.changes().get(i)).toList()), EditFunction.spec()).aiMessage();
                 } catch (RuntimeException e) {
                     return new Edited(ledger, reason(MODEL_ERROR, e));
                 }
@@ -1255,7 +1285,8 @@ public final class CodingGraph {
             if (change.action() != Action.DELETE) {
                 AiMessage reply;
                 try {
-                    reply = askResponse(JobPhase.EDIT, state, instructions, editPrompt(state, plan, ledger, index, problem), WRITE_EFFORT, null, EditFunction.spec()).aiMessage();
+                    reply = askResponse(JobPhase.EDIT, state, instructions, editPrompt(state, plan, ledger, index, problem), WRITE_EFFORT,
+                            writeLimit(files(state), List.of(change)), EditFunction.spec()).aiMessage();
                 } catch (RuntimeException e) {
                     return new Edited(ledger, reason(MODEL_ERROR, e));
                 }
@@ -1287,8 +1318,8 @@ public final class CodingGraph {
 
     private String editPrompt(State state, CodingPlan plan, Ledger ledger, int index, String problem) {
         StringBuilder prompt = new StringBuilder(describe(plan, index, files(state), true));
-        String done = madeSoFar(plan, ledger);
-        if (!done.isEmpty()) prompt.append("\n\nAlready made in this job:\n").append(done);
+        String done = madeSoFar(plan, ledger, files(state));
+        if (!done.isEmpty()) prompt.append("\n\nAlready made in this job (the members of its Java files are listed: use exactly these names):\n").append(done);
         if (!problem.isBlank()) prompt.append("\n\nYour last answer could not be applied: ").append(problem);
         return prompt.toString();
     }
@@ -1298,8 +1329,8 @@ public final class CodingGraph {
         StringBuilder prompt = new StringBuilder();
         prompt.append(group.size()).append(" changes to `").append(plan.changes().get(group.getFirst()).file())
                 .append("`. Call write_code with one text per change, in the order listed.");
-        String done = madeSoFar(plan, ledger);
-        if (!done.isEmpty()) prompt.append("\n\nAlready made in this job:\n").append(done);
+        String done = madeSoFar(plan, ledger, files(state));
+        if (!done.isEmpty()) prompt.append("\n\nAlready made in this job (the members of its Java files are listed: use exactly these names):\n").append(done);
         for (int i : group) prompt.append("\n\n").append(describe(plan, i, files(state), i == group.getFirst()));
         if (state.codingPlanCheck().startsWith("problems:")) {
             prompt.append("\n\nA check of your previous plan found problems. Write the plan again so that it has none of them (change the plan itself;"
@@ -1381,6 +1412,28 @@ public final class CodingGraph {
         return String.join("\n", text.lines().limit(lines).toList());
     }
 
+    /** The output limit of the call that writes these changes, from the code they are expected to write ({@link OutputBudget}). */
+    private static int writeLimit(ProjectFiles files, List<Change> changes) {
+        int chars = changes.stream().mapToInt(c -> OutputBudget.expectedChars(c.action(), sectionChars(files, c))).sum();
+        int limit = OutputBudget.tokens(chars, WRITE_MAX_TOKENS);
+        AgentLog.current().line("   output limit " + limit + " tokens (about " + chars + " characters of code to write)");
+        return limit;
+    }
+
+    /** The length of the section a change replaces, 0 for a new file or a section that is not found. */
+    static int sectionChars(ProjectFiles files, Change change) {
+        if (change.action() == Action.CREATE || change.section().isBlank()) return 0;
+        try {
+            Path file = WorkFolder.resolveInside(files.root(), change.file());
+            byte[] bytes = files.readBytes(file);
+            Section section = Outlines.of(file.getFileName().toString(), bytes).find(change.section());
+            List<String> lines = new String(bytes, StandardCharsets.UTF_8).lines().toList();
+            return String.join("\n", lines.subList(section.start() - 1, section.end())).length();
+        } catch (IOException | RuntimeException e) {
+            return 0;
+        }
+    }
+
     /** What the model needs to see for the change: the section's text, the class's parts, or a note for a new file. */
     private static String sectionContext(ProjectFiles files, Change change) {
         if (change.action() == Action.CREATE) return "This is a new file: write its complete content.";
@@ -1435,12 +1488,28 @@ public final class CodingGraph {
 
     /** "- replace `file` · `section`: intent" for the changes made so far. */
     private static String madeSoFar(CodingPlan plan, Ledger ledger) {
+        return madeSoFar(plan, ledger, null);
+    }
+
+    /**
+     * The changes made so far, and under each Java file the first time it is named its API ({@link JavaApi}): the files of a feature are written one
+     * call at a time, and without the real names the controller called methods the service did not have.
+     */
+    private static String madeSoFar(CodingPlan plan, Ledger ledger, ProjectFiles files) {
         StringBuilder done = new StringBuilder();
+        Set<String> listed = new java.util.HashSet<>();
         for (int i : ledger.indexes(Ledger.Status.APPLIED)) {
             Change change = plan.changes().get(i);
             done.append("- ").append(change.action().json()).append(" `").append(change.file()).append('`')
                     .append(change.section().isBlank() ? "" : " · `" + change.section() + "`")
                     .append(change.intent().isBlank() ? "" : ": " + change.intent()).append('\n');
+            if (files != null && change.action() != Action.DELETE && change.file().endsWith(".java") && listed.add(change.file())) {
+                try {
+                    for (String line : JavaApi.of(Files.readString(files.root().resolve(change.file())))) done.append("    ").append(line).append('\n');
+                } catch (IOException | RuntimeException e) {
+                    // a file that cannot be read has no listing: the intent line stays
+                }
+            }
         }
         return done.toString().strip();
     }
@@ -1505,9 +1574,11 @@ public final class CodingGraph {
      */
     private static String withImports(ProjectFiles files, String fileName, String fileText, String written) {
         if (!fileName.endsWith(".java") || !files.holdsJava()) return fileText;
-        String cleaned = net.rka.ai.tools.code.java.JavaImports.dropInvented(fileText, files.qualifiedTypeNames());
-        if (!cleaned.equals(fileText)) AgentLog.current().line("   - imports of classes that do not exist taken out of " + fileName);
-        String with = net.rka.ai.tools.code.java.JavaImports.add(cleaned, written, files.qualifiedTypeNames());
+        String real = net.rka.ai.tools.code.java.JavaImports.dropInvented(fileText, files.qualifiedTypeNames());
+        if (!real.equals(fileText)) AgentLog.current().line("   - imports of classes that do not exist taken out of " + fileName);
+        String cleaned = net.rka.ai.tools.code.java.JavaImports.dropUnused(real);
+        if (!cleaned.equals(real)) AgentLog.current().line("   - imports the file does not use taken out of " + fileName);
+        String with = net.rka.ai.tools.code.java.JavaImports.add(cleaned, written, files.qualifiedTypeNames(), files.libraryTypes());
         if (!with.equals(cleaned)) {
             AgentLog.current().line("   + imports added to " + fileName + ": " + with.lines().filter(l -> l.startsWith("import ") && !cleaned.contains(l))
                     .map(l -> l.substring(7, l.length() - 1)).collect(java.util.stream.Collectors.joining(", ")));
@@ -1672,6 +1743,15 @@ public final class CodingGraph {
     // ---- verify ----
 
     /** runCommand's result starts with its exit code (see TerminalTools). */
+    /**
+     * A PowerShell command line whose last statement worked has exit code 0 even when an earlier one threw (an Expand-Archive that
+     * failed before a Remove-Item): its error record in stderr is what shows it. A setup that did not do its work must not pass, or
+     * the changes are written into a project that was never made.
+     */
+    static boolean hidesAnError(String result) {
+        return result.contains("FullyQualifiedErrorId") || result.contains("CategoryInfo");
+    }
+
     private static boolean ranWithExitCodeZero(String result) {
         return result.startsWith("exit code: 0\n") || result.equals("exit code: 0");
     }
@@ -1713,6 +1793,16 @@ public final class CodingGraph {
         }
     }
 
+    /** The failures in the test reports that the command wrote (below its working directory), or "". */
+    private static String testFailures(State state, CodingPlan.Command command, long started) {
+        try {
+            Path dir = WorkFolder.resolveInside(state.workFolder(), command.workingDirectory());
+            return TestReports.failures(dir, state.workFolder(), started);
+        } catch (IOException | RuntimeException e) {
+            return "";
+        }
+    }
+
     /** Runs every verify command once; a command that can't be run at all throws. */
     private Run runVerify(State state, CodingPlan plan, String id) {
         List<String> outputs = new ArrayList<>();
@@ -1722,8 +1812,12 @@ public final class CodingGraph {
         int missing = 0;
         for (int i = 0; i < plan.verify().size(); i++) {
             CodingPlan.Command command = plan.verify().get(i);
+            long started = System.currentTimeMillis();
             String result = run(state, command, id + "-" + (i + 1));
             if (!ranWithExitCodeZero(result)) {
+                // The console of a failed test says where, not why: the test reports have the message and the application's log
+                String reports = testFailures(state, command, started);
+                if (!reports.isEmpty()) result = result + "\n\n" + reports;
                 failed++;
                 failedOutput.append(result).append('\n');
                 // Only failed commands: a passing build may well print "not found" somewhere in its log
@@ -1972,10 +2066,17 @@ public final class CodingGraph {
         int changedSections = 0;
         List<String> notes = new ArrayList<>();
         for (Finding finding : inPlan.stream().limit(MAX_FIX_SECTIONS).toList()) {
+            // An import of a package the project does not have: the client takes the line out and adds what the file uses, no model
+            // (a WebFlux controller imported org.springframework.web.servlet.function.*, and a repair of the imports section is refused)
+            if (dropMissingPackages(files(state), finding)) {
+                changedSections++;
+                continue;
+            }
             Change change = new Change(finding.file(), finding.section(), Action.REPLACE, "fix: " + oneLine(finding.text(), 300));
+            int limit = writeLimit(files(state), List.of(change));
             AiMessage reply;
             try {
-                reply = askResponse(JobPhase.FIX, state, instructions, fixPrompt(state, finding, change), WRITE_EFFORT, null, EditFunction.spec()).aiMessage();
+                reply = askResponse(JobPhase.FIX, state, instructions, fixPrompt(state, finding, change), WRITE_EFFORT, limit, EditFunction.spec()).aiMessage();
             } catch (RuntimeException e) {
                 return Map.of(State.CODING_STOP_REASON, reason(MODEL_ERROR, e), State.CODING_FIXES, "");
             }
@@ -1995,7 +2096,7 @@ public final class CodingGraph {
                     AiMessage again = askResponse(JobPhase.FIX, state, instructions, fixPrompt(state, finding, change) + extra
                             + "\n\nYour answer was the same code as the section has now, which fixes nothing. Change the code so the"
                             + " message is gone, or call write_code with no texts if the cause is not in this section.",
-                            WRITE_EFFORT, null, EditFunction.spec()).aiMessage();
+                            WRITE_EFFORT, limit, EditFunction.spec()).aiMessage();
                     Optional<String> second = EditFunction.texts(again).stream().findFirst();
                     if (second.isEmpty() || second.get().strip().equalsIgnoreCase(SKIP)) {
                         notes.add(finding.file() + " · " + finding.section() + ": left as it is");
@@ -2101,9 +2202,75 @@ public final class CodingGraph {
 
     private String fixPrompt(State state, Finding finding, Change change) {
         return "Repair `" + finding.file() + "` · `" + finding.section() + "`.\nWhat is wrong:\n" + finding.text()
-                + "\n\n" + sectionContext(files(state), change) + existingMembers(files(state), finding)
+                + "\n\n" + sectionContext(files(state), change) + existingMembers(files(state), finding) + libraryApi(files(state), finding)
                 + "\n\nThe place that is reported may only show the symptom: change this section only if the cause is in it;"
                 + " otherwise call write_code with no texts.";
+    }
+
+    private static final java.util.regex.Pattern MISSING_PACKAGE = java.util.regex.Pattern.compile("package ([\\w.]+) does not exist");
+
+    /**
+     * For a Java file whose import names a package the build says does not exist: removes those import lines (single, static and
+     * wildcard), then adds the imports the file's code needs from what is known ({@link #withImports}). True when the file changed. A name
+     * the file still uses without any class left to import is then reported by the next build where it is used, and repaired there.
+     */
+    static boolean dropMissingPackages(ProjectFiles files, Finding finding) {
+        if (!finding.file().endsWith(".java")) return false;
+        java.util.regex.Matcher m = MISSING_PACKAGE.matcher(finding.text());
+        Set<String> packages = new LinkedHashSet<>();
+        while (m.find()) packages.add(m.group(1));
+        if (packages.isEmpty()) return false;
+        try {
+            Path file = WorkFolder.resolveInside(files.root(), finding.file());
+            String text = files.readString(file);
+            String kept = text.lines().filter(line -> {
+                java.util.regex.Matcher imp = java.util.regex.Pattern.compile("^\\s*import\\s+(?:static\\s+)?([\\w.]+?)(?:\\.\\*)?\\s*;").matcher(line);
+                if (!imp.find()) return true;
+                String imported = imp.group(1);
+                return packages.stream().noneMatch(p -> imported.equals(p) || imported.startsWith(p + "."));
+            }).collect(java.util.stream.Collectors.joining("\n", "", text.endsWith("\n") ? "\n" : ""));
+            if (kept.equals(text)) return false;
+            String body = kept.replaceAll("(?m)^\\s*(package|import)\\s[^\\n]*\\n", "");
+            files.writeString(file, withImports(files, finding.file(), kept, body));
+            AgentLog.current().line("   - " + finding.file() + ": the imports of " + String.join(", ", packages) + " (a package the build does not have) taken out");
+            return files.flush().ok();
+        } catch (IOException | RuntimeException e) {
+            return false;
+        }
+    }
+
+    private static final java.util.regex.Pattern LOCATION = java.util.regex.Pattern.compile(
+            "location: (?:(?:interface|class|enum|record) |variable \\w+ of type )([\\w.$]+)");
+
+    /**
+     * For a method the build cannot find on a library type ({@code location: interface BodyContentSpec}): what that type has, read from its
+     * jar ({@link LibraryApi}), with what each method returns, so the repair writes a call that exists instead of guessing again. "" for a
+     * type of the project (its members are listed above) or one no cached jar has.
+     */
+    private static String libraryApi(ProjectFiles files, Finding finding) {
+        if (!finding.file().endsWith(".java") || !finding.text().contains("cannot find symbol")) return "";
+        java.util.regex.Matcher m = LOCATION.matcher(finding.text());
+        Set<String> types = new LinkedHashSet<>();
+        while (m.find()) {
+            String type = m.group(1);
+            types.add(type.substring(Math.max(type.lastIndexOf('.'), type.lastIndexOf('$')) + 1));
+        }
+        types.removeAll(files.typeNames());
+        if (types.isEmpty()) return "";
+        List<String> packages = new ArrayList<>();
+        try {
+            for (String line : files.readString(WorkFolder.resolveInside(files.root(), finding.file())).lines().toList()) {
+                java.util.regex.Matcher imp = java.util.regex.Pattern.compile("^import\\s+(?:static\\s+)?([\\w.]+)\\.\\w+\\s*;").matcher(line);
+                if (imp.find()) packages.add(imp.group(1));
+            }
+        } catch (IOException | RuntimeException e) {
+            // without the imports the newest jar is taken
+        }
+        StringBuilder out = new StringBuilder();
+        for (String type : types) {
+            LibraryApi.describe(type, packages).ifPresent(api -> out.append("\n\nWhat the library type has (read from its jar; call only these):\n").append(api));
+        }
+        return out.toString();
     }
 
     /**
@@ -2758,12 +2925,14 @@ public final class CodingGraph {
     }
 
     /** The parts of the job's opening, by kind: each phase sends the ones it uses (see {@link JobPhase}). */
-    private Map<JobPhase.Part, String> openingParts(State state) {
+    private Map<JobPhase.Part, String> openingParts(State state, JobPhase phase) {
         Map<JobPhase.Part, String> parts = new java.util.EnumMap<>(JobPhase.Part.class);
         parts.put(JobPhase.Part.GOAL, "Goal: " + state.codingGoal());
         parts.put(JobPhase.Part.FOLDER, "\nTrusted folder (every path is relative to it): " + state.workFolder().toAbsolutePath());
         parts.put(JobPhase.Part.ENVIRONMENT, "\n\nEnvironment:\n" + state.codingEnvironment());
-        String knowledge = KnowledgeBook.shared().forGoal(state.codingGoal(), MAX_KNOWLEDGE_CHARS);
+        // The plan gets all the know-how; the edits and repairs neither the lessons about setup commands nor how a project is made
+        KnowledgeBook.Steps steps = phase == JobPhase.PLAN || phase == JobPhase.REVISE ? KnowledgeBook.Steps.PLAN : KnowledgeBook.Steps.WORK;
+        String knowledge = KnowledgeBook.shared().forJob(state.codingGoal(), state.workFolder(), MAX_KNOWLEDGE_CHARS, steps);
         if (!knowledge.isBlank()) {
             parts.put(JobPhase.Part.KNOWLEDGE, "\n\nKnow-how for this kind of work (from the client: more reliable than what you remember, follow it):\n" + knowledge);
         }
@@ -2795,7 +2964,7 @@ public final class CodingGraph {
 
     private static final int MAX_NOTES_CHARS = 6_000;
     /** The most characters of know-how a job is given ({@link KnowledgeBook}). */
-    static final int MAX_KNOWLEDGE_CHARS = 4_500;
+    static final int MAX_KNOWLEDGE_CHARS = 7_500;
 
     /** The languages whose design guide applies to this job (named in the goal, or the picked and planned files). */
     private Set<String> guideLanguages(State state) {
@@ -2828,15 +2997,17 @@ public final class CodingGraph {
     /** The same, with a function the model must call (its arguments are the answer); null: an answer in text. */
     private ChatResponse askResponse(JobPhase phase, State state, String instructions, String prompt, String effort, Integer maxTokens,
                                      ToolSpecification function) {
-        Map<JobPhase.Part, String> parts = openingParts(state);
+        Map<JobPhase.Part, String> parts = openingParts(state, phase);
         AgentLog.current().line(JobContext.describe(phase, parts));
         List<ChatMessage> messages = new ArrayList<>();
         messages.add(SystemMessage.from(JobContext.compose(phase, parts)));
         if (phase.history()) messages.addAll(JobHistory.of(state.messages())); // what the user and the assistant said before the job
         messages.add(UserMessage.from(prompt.isBlank() ? instructions : instructions + "\n\n" + prompt));
+        // A function to call: exactly one call (write_code, submit_plan), so the server ends the answer after it
+        dev.langchain4j.model.chat.request.ChatRequestParameters parameters = effort == null ? null : Effort.parameters(effort);
         ChatRequest.Builder request = ChatRequest.builder()
                 .messages(messages)
-                .parameters(effort == null ? null : Effort.parameters(effort));
+                .parameters(function == null ? parameters : SingleCall.parameters(parameters));
         if (maxTokens != null) request.maxOutputTokens(maxTokens);
         if (function != null) request.toolSpecifications(function).toolChoice(ToolChoice.REQUIRED);
         // Streams already: the model is a StreamingChatModelAdapter (MODEL_STREAMING=true), which shows the tokens as

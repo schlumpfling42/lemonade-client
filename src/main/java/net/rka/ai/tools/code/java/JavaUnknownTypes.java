@@ -24,6 +24,8 @@ public final class JavaUnknownTypes {
     // a capitalised name used as a type or qualifier: `new Foo(`, `Foo.bar`, `Foo<`, `Foo x =`, `Foo[]`
     private static final Pattern USE = Pattern.compile("(?<![\\w.@\"])([A-Z][a-z]\\w*)(?=\\s*(?:\\.|<|\\(|\\[|\\s+[a-z_]\\w*\\s*[=;,)(:]))");
 
+    private static final Pattern ANNOTATION = Pattern.compile("(?<![\\w.])@([A-Z][a-z]\\w*)");
+
     private JavaUnknownTypes() {
     }
 
@@ -49,9 +51,13 @@ public final class JavaUnknownTypes {
         Matcher pkgMatch = PACKAGE.matcher(fileText);
         String pkg = pkgMatch.find() ? pkgMatch.group(1) : "";
         Set<String> unknown = new LinkedHashSet<>();
-        Matcher uses = USE.matcher(withoutCommentsAndStrings(written));
-        while (uses.find()) {
-            String name = uses.group(1);
+        String code = withoutCommentsAndStrings(written);
+        Set<String> used = new LinkedHashSet<>();
+        Matcher uses = USE.matcher(code);
+        while (uses.find()) used.add(uses.group(1));
+        Matcher annotations = ANNOTATION.matcher(code); // @RequestParam: a class of a library whose import a patch needs as much as a type's
+        while (annotations.find()) used.add(annotations.group(1));
+        for (String name : used) {
             if (known.contains(name) || exists("java.lang." + name) || (!pkg.isEmpty() && exists(pkg + "." + name))) continue;
             boolean viaWildcard = false;
             for (String wildcard : wildcards) {

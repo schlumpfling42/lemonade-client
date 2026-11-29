@@ -29,7 +29,8 @@ public final class ControlTools {
             keyboard can: write to the model, watch and change every call to the model, and answer the application's questions.
             A turn: message_send starts it (it runs in the background); turn_wait waits until it is over or something needs you; turn_stop stops it.
             The calls to the model: traffic_list / traffic_call show them. With holds on (holds_set) every request (or answer) waits until you \
-            traffic_held to read it, then traffic_release (optionally with your edited text) or traffic_cancel. The text format is the one of the \
+            traffic_held to read it, then traffic_release (optionally with your edited text), traffic_retry (a held answer: send its request again) \
+            or traffic_cancel. The text format is the one of the \
             traffic sidebar: blocks headed "=== user ===" and so on.
             Questions for the person (approving a command, a plan, a question of a skill) show in approvals_pending; approval_answer answers one. \
             A command you approve really runs on the person's machine: read it first.""";
@@ -73,6 +74,10 @@ public final class ControlTools {
                 + "(same format as traffic_held shows; a text that does not parse is refused with the reason and the call stays held).",
                 arguments().string("text", "the edited request or answer; leave out to go on with the original").build(), args -> app.release(text(args, "text"))));
         tools.add(tool("traffic_cancel", "Cancels the held call: it fails like a call that the server refused.", noArguments(), args -> app.cancelHeld()));
+        tools.add(tool("traffic_retry", "For a held answer that is not good enough: throws it away and sends its request again, as it was or with `text` "
+                + "(the request in the format of traffic_call / traffic_held). The new answer is a new call (held again while answers are held); "
+                + "the application never sees the answer that was thrown away.",
+                arguments().string("text", "the edited request; leave out to send the same request again").build(), args -> app.sendAgain(text(args, "text"))));
         tools.add(tool("holds_set", "Sets which calls wait for you: every request and/or every answer. Without arguments it only reports.",
                 arguments().bool("requests", "hold every request").bool("answers", "hold every answer").build(),
                 args -> json(app.holds(bool(args, "requests"), bool(args, "answers")))));

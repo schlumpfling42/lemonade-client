@@ -37,16 +37,24 @@ final class GatedChatModel implements ChatModel {
         return through(request, toSend -> delegate.chat(toSend, options));
     }
 
+    /** The request through the gate, to the model and back; an answer the person throws away sends the request again (as a new call). */
     private ChatResponse through(ChatRequest request, java.util.function.Function<ChatRequest, ChatResponse> call) {
-        ChatRequest toSend = gate.beforeSend(request);
-        ChatResponse response;
-        try {
-            response = call.apply(toSend);
-        } catch (RuntimeException e) {
-            gate.failed(toSend, e);
-            throw e;
+        ChatRequest next = request;
+        while (true) {
+            ChatRequest toSend = gate.beforeSend(next);
+            ChatResponse response;
+            try {
+                response = call.apply(toSend);
+            } catch (RuntimeException e) {
+                gate.failed(toSend, e);
+                throw e;
+            }
+            try {
+                return gate.beforeUse(toSend, response);
+            } catch (ModelGate.SendAgain again) {
+                next = again.request() == null ? toSend : again.request();
+            }
         }
-        return gate.beforeUse(toSend, response);
     }
 
     @Override public ChatRequestParameters defaultRequestParameters() { return delegate.defaultRequestParameters(); }

@@ -433,6 +433,7 @@ public final class Agent implements AutoCloseable {
                     .returnThinking(true)           // a reasoning model's thinking arrives as it's generated
                     .timeout(modelTimeout())         // local models can be slow: long prompts, long files to write
                     .maxTokens(maxOutputTokens())    // a runaway reply (a whole big file) stops instead of running for minutes
+                    .parallelToolCalls(true)         // several reads in one answer; a request that needs one call turns it off (SingleCall)
                     .customParameters(reasoningParameters())
                     .listeners(listeners)
                     .build(), live);
@@ -447,6 +448,7 @@ public final class Agent implements AutoCloseable {
                     .returnThinking(true)           // a reasoning model's thinking comes back as AiMessage.thinking()
                     .timeout(modelTimeout())
                     .maxTokens(maxOutputTokens())
+                    .parallelToolCalls(true)
                     .customParameters(reasoningParameters())
                     .listeners(listeners)
                     .build();
@@ -1003,7 +1005,7 @@ public final class Agent implements AutoCloseable {
             if (id.equals("work")) return new Progress("Working on it", 0, 0, "");
             if (id.equals("roadmap")) return new Progress("Sizing up the job", 0, 0, "");
             // the steps of a big job's loop only move variables: no progress of their own
-            if (java.util.Set.of("big", "roadmapStart", "pick", "pickTask", "startWork", "afterWork", "mark", "more").contains(id)) return null;
+            if (java.util.Set.of("fresh", "big", "roadmapStart", "pick", "pickTask", "startWork", "afterWork", "mark", "more").contains(id)) return null;
         }
         // How far the run is against its step limit: "release-notes · draft · step 3/40"
         int max = skills.skill(skillNode.skill()).map(skill -> skill.limits().maxSteps()).orElse(0);

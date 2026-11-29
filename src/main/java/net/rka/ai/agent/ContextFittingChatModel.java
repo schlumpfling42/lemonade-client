@@ -108,8 +108,12 @@ final class ContextFittingChatModel implements ChatModel {
                 // The limit on the answer ran out before the model had said anything usable (a reasoning model thinks first): the same
                 // request would end the same way. Once more with a bigger limit; if that is no better, or there is no room, it is said so.
                 Integer limit = request.maxOutputTokens();
-                int bigger = limit == null ? 0 : Math.min(limit * 4, Math.max(limit, Agent.maxOutputTokens()));
+                // A call that writes code (write_code) has a limit sized for its code (OutputBudget) and ends after its one call
+                // (SingleCall): cut with no whole call, the estimate was short, and twice the room is enough; anything else gets four times
+                boolean writesCode = request.toolSpecifications() != null && request.toolSpecifications().stream().anyMatch(t -> EditFunction.NAME.equals(t.name()));
+                int bigger = limit == null ? 0 : Math.min(limit * (writesCode ? 2 : 4), Math.max(limit, Agent.maxOutputTokens()));
                 if (!raised && limit != null && bigger > limit) {
+                    net.rka.ai.tracing.AgentLog.current().line("   ✗ cut off at " + limit + " tokens with no whole answer: once more with " + bigger);
                     request = request.toBuilder().maxOutputTokens(bigger).build();
                     raised = true;
                     continue;

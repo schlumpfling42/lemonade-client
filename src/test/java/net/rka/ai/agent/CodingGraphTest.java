@@ -361,6 +361,42 @@ class CodingGraphTest {
         assertEquals(List.of(), commands.ran);
     }
 
+    @Test
+    void theNextFileSeesTheRealMembersOfTheFilesMadeBeforeItNotOnlyTheirIntents() throws Exception {
+        // The controller, written after the service, called service.list() and service.save(book) on a service that had findAll() and create(book):
+        // the build failed three times and everything was rolled back
+        Files.delete(folder.resolve("src/App.java"));
+        Files.delete(folder.resolve("src"));
+        String plan = "{\"summary\":\"Feature\",\"changes\":["
+                + "{\"file\":\"src/BookService.java\",\"action\":\"create\",\"intent\":\"the service (list, get, save)\"},"
+                + "{\"file\":\"src/BookController.java\",\"action\":\"create\",\"intent\":\"the controller, uses the service\"}]}";
+        String service = "public class BookService {\n\n    public List<Book> findAll() {\n        return null;\n    }\n\n    public Book create(Book book) {\n        return book;\n    }\n}";
+        answers(plan, code(service), code("class BookController {}"));
+
+        start();
+        approve();
+
+        ChatRequest second = model.requests.get(model.requests.size() - 1); // the edit of the controller
+        String sent = text(second);
+        assertTrue(sent.contains("use exactly these names"), sent);
+        assertTrue(sent.contains("List<Book> findAll()") && sent.contains("Book create(Book book)"), "the service's real members: " + sent);
+        int from = sent.indexOf("use exactly these names");
+        String listing = sent.substring(from); // the listing ends the prompt, after the change itself (and its style sample, which has bodies)
+        assertFalse(listing.contains("return null"), "members only, not bodies: " + listing);
+    }
+
+    @Test
+    void aClassTheRequestNamesIsNotDeadCodeEvenWhenNoIntentMentionsIt() {
+        // "a JPA repository, a service and a REST controller" asked for BookRepository: the plan's other intents said "wraps the repository"
+        State asked = new State(Map.of(State.CODING_GOAL, "Add a Book feature: a JPA repository, a service and a REST controller"));
+        State notAsked = new State(Map.of(State.CODING_GOAL, "Add a Book feature with a service"));
+
+        assertTrue(CodingGraph.requested(asked, "BookRepository"));
+        assertTrue(CodingGraph.requested(asked, "BookController"));
+        assertFalse(CodingGraph.requested(notAsked, "BookRepository"));
+        assertFalse(CodingGraph.requested(asked, "IO"), "a short last word is not a role");
+    }
+
     // ---- pickFiles and gather ----
 
     @Test
@@ -1057,6 +1093,54 @@ class CodingGraphTest {
         assertEquals(2, model.requests.size(), "pick files and plan: the edit needed no model call");
         assertTrue(model.explained.isEmpty(), "a job that changed the code has nothing to explain");
         assertEquals("success", done.codingOutcome());
+    }
+
+    @Test
+    void anImportOfAPackageTheBuildDoesNotHaveIsTakenOutWithoutAModelAndWhatTheFileUsesIsImported(@org.junit.jupiter.api.io.TempDir Path project) throws Exception {
+        // A WebFlux controller imported org.springframework.web.servlet.function.* and .ServerResponse; a repair of the imports was refused
+        Files.createDirectories(project.resolve("src/main/java/com/example"));
+        Files.writeString(project.resolve("build.gradle"), "plugins { id 'java' }\n");
+        Files.writeString(project.resolve("src/main/java/com/example/Book.java"), "package com.example;\n\npublic class Book {\n}\n");
+        Path controller = project.resolve("src/main/java/com/example/BookController.java");
+        Files.writeString(controller, "package com.example;\n\nimport java.util.List;\nimport org.springframework.web.servlet.function.ServerResponse;\n"
+                + "import org.springframework.web.servlet.function.*;\nimport static org.springframework.web.servlet.function.RequestPredicates.GET;\n\n"
+                + "public class BookController {\n    List<Book> list() { return List.of(new Book()); }\n    Map<String, Book> byTitle() { return null; }\n}\n");
+        net.rka.ai.tools.code.java.ProjectFiles files = new net.rka.ai.tools.code.java.ProjectFiles(project, new net.rka.ai.tools.code.java.JavaWorkspaces(false));
+        CodingGraph.Finding finding = new CodingGraph.Finding("src/main/java/com/example/BookController.java", "imports",
+                "line 5: package org.springframework.web.servlet.function does not exist");
+
+        assertTrue(CodingGraph.dropMissingPackages(files, finding));
+
+        String text = Files.readString(controller);
+        assertFalse(text.contains("servlet.function"), text);
+        assertTrue(text.contains("import java.util.List;") && text.contains("import java.util.Map;"), "what the code uses is imported: " + text);
+        assertFalse(CodingGraph.dropMissingPackages(files, new CodingGraph.Finding(finding.file(), "imports", "line 3: cannot find symbol")));
+    }
+
+    @Test
+    void aSetupCommandThatThrewButEndedWithAStatementThatWorkedIsNotASuccess() {
+        // create-8: Expand-Archive failed, Remove-Item worked, the exit code was 0 and the files were written into a project never made
+        String result = "exit code: 0\n--- stdout ---\n\n--- stderr ---\nCannot find an overload for \"ExtractToDirectory\" and the argument count: \"3\".\r\n"
+                + "    + CategoryInfo          : NotSpecified: (:) [], MethodException\r\n    + FullyQualifiedErrorId : MethodCountCouldNotFindBest";
+        assertTrue(CodingGraph.hidesAnError(result));
+        assertFalse(CodingGraph.hidesAnError("exit code: 0\n--- stdout ---\nBUILD SUCCESSFUL\n--- stderr ---\n"));
+    }
+
+    @Test
+    void aPatchThatUsesATypeGetsItsImportWithoutAModelCall() throws Exception {
+        // In the author-search run the patch added List<Book> findByAuthor to a repository without the import: the build failed
+        // and the repair spent four minutes writing it
+        String plan = "{\"changes\":[{\"file\":\"src/App.java\",\"section\":\"App.run()\",\"action\":\"patch\","
+                + "\"patch\":\"-        one();\\n+        List<String> names = new ArrayList<>();\",\"intent\":\"collect names\"}]}";
+        answers(PICKS, plan);
+        start();
+
+        approve();
+
+        String text = file("src/App.java");
+        assertTrue(text.contains("import java.util.List;") && text.contains("import java.util.ArrayList;"), text);
+        assertEquals(2, model.requests.size(), "the import needed no model call");
+        assertEquals("List<String> x\nnew", CodingGraph.addedLines("--- a\n+++ b\n-old\n+List<String> x\n+new"));
     }
 
     @Test

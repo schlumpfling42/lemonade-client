@@ -148,6 +148,17 @@ class ContextFittingChatModelTest {
     }
 
     @Test
+    void aCallThatWritesCodeCutOffWithNoWholeCallIsAskedOnceWithTwiceItsLimit() {
+        List<Integer> limits = new ArrayList<>();
+        ChatRequest request = ChatRequest.builder().messages(UserMessage.from("repair it"))
+                .toolSpecifications(EditFunction.spec()).maxOutputTokens(1_500).build();
+
+        new ContextFittingChatModel(thinksFirst(limits, 2_500), 16_384).chat(request);
+
+        assertEquals(List.of(1_500, 3_000), limits, "the estimate was short: twice the room, not four times");
+    }
+
+    @Test
     void theEstimateLearnsFromThePromptSizeTheServerReportsInBothDirections() {
         ChatRequest request = ChatRequest.builder().messages(UserMessage.from("x".repeat(3_600))).build();
         // 3,600 characters counted as 900 tokens: 4 characters per token, so with the 10% margin 3.6

@@ -74,16 +74,26 @@ public class OutlineTools {
     }
 
     @Tool("Reads one section of a file by its id from outline (e.g. imports, Foo.LIMIT, Foo.run(String,int), "
-            + "Setup > Install). An id may be shortened when it is unambiguous (Foo.run). The result starts "
-            + "with the file's md5, which editSection needs")
+            + "Setup > Install). An id may be shortened when it is unambiguous (Foo.run). The file's own name as the section reads a short "
+            + "file whole. The result starts with the file's md5, which editSection needs")
     public String readSection(@P("file path relative to the working folder") String path,
-                              @P("the section's id from outline") String section,
+                              @P("the section's id from outline, or the file's name for the whole file") String section,
                               InvocationParameters parameters) throws IOException {
         Path file = file(parameters, path);
         byte[] bytes = files(parameters).readBytes(file);
-        Outline outline = Outlines.of(file.getFileName().toString(), bytes);
-        Section found = outline.find(section);
+        String name = file.getFileName().toString();
+        Outline outline = Outlines.of(name, bytes);
         List<String> lines = new String(bytes, StandardCharsets.UTF_8).lines().toList();
+        // The whole of a short file, asked for by its name (or no section): readSection(build.gradle, "build.gradle") was an error, and the
+        // study needed a second round to read a 28-line file as "block 1" and "block 2"
+        if (wholeFile(section, name, outline) && !lines.isEmpty()) {
+            String whole = String.join("\n", lines);
+            if (whole.length() <= MAX_READ_CHARS) {
+                return "[" + path + " · " + name + " · file · lines 1–" + lines.size() + " of " + outline.lineCount() + " · md5 " + outline.md5()
+                        + " · complete]\n" + whole;
+            }
+        }
+        Section found = outline.find(section);
         String text = String.join("\n", lines.subList(found.start() - 1, found.end()));
         String where = "[" + path + " · " + found.id() + " · " + found.kind() + " · lines " + found.start() + "–" + found.end() + " of "
                 + outline.lineCount() + " · md5 " + outline.md5();
@@ -93,6 +103,13 @@ public class OutlineTools {
         return where + " · NOT read: " + found.lines() + " lines, " + text.length() + " characters, more than one read holds]\n"
                 + (parts.isEmpty() ? "This part has no smaller parts: ask for what you need with searchFiles, which places its matches in it."
                 : "Its parts, each of which can be read whole with readSection:\n" + String.join("\n", parts));
+    }
+
+    /** Whether a read asks for the whole file: no section, or the file's own name, when the file has no section of that id. */
+    static boolean wholeFile(String section, String fileName, Outline outline) {
+        if (section == null || section.isBlank()) return true;
+        String wanted = section.strip();
+        return wanted.equalsIgnoreCase(fileName) && outline.byId(wanted) == null;
     }
 
     /**

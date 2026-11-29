@@ -52,6 +52,34 @@ class GatedChatModelTest {
     }
 
     @Test
+    void anAnswerThrownAwaySendsTheRequestAgainThroughTheGateAndOnlyTheLastAnswerIsUsed() {
+        List<String> shown = new ArrayList<>();
+        ModelGate gate = new ModelGate() {
+            int answers;
+
+            @Override
+            public ChatRequest beforeSend(ChatRequest request) {
+                shown.add(((UserMessage) request.messages().get(0)).singleText());
+                return request;
+            }
+
+            @Override
+            public ChatResponse beforeUse(ChatRequest sent, ChatResponse response) {
+                answers++;
+                if (answers == 1) throw new ModelGate.SendAgain(null);                       // the same request again
+                if (answers == 2) throw new ModelGate.SendAgain(request("better question")); // the person's version
+                return ChatResponse.builder().aiMessage(AiMessage.from("used: " + answers)).build();
+            }
+        };
+
+        ChatResponse answer = new GatedChatModel(server, gate).chat(request("question"));
+
+        assertEquals(List.of("question", "question", "better question"), shown, "each send is a call of its own through the gate");
+        assertEquals(3, received.size());
+        assertEquals("used: 3", answer.aiMessage().text());
+    }
+
+    @Test
     void aCancelledRequestNeverReachesTheServer() {
         ModelGate gate = new ModelGate() {
             @Override

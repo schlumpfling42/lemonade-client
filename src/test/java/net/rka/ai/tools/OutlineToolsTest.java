@@ -86,6 +86,21 @@ class OutlineToolsTest {
     }
 
     @Test
+    void aShortFileAskedForByItsOwnNameIsReadWhole() throws Exception {
+        String gradle = "plugins {\n\tid 'java'\n}\n\ndependencies {\n\timplementation 'a:b'\n}\n";
+        Files.writeString(folder.resolve("build.gradle"), gradle);
+
+        ToolExecutionResultMessage whole = call("readSection", "path", "build.gradle", "section", "build.gradle");
+
+        assertFalse(failed(whole), whole.text());
+        assertTrue(whole.text().startsWith("[build.gradle · build.gradle · file · lines 1–7 of 7 · md5 ") && whole.text().contains("· complete]"), whole.text());
+        assertTrue(whole.text().endsWith("implementation 'a:b'\n}"), whole.text());
+        // a Java file's name is the whole file too; a section id still reads the section
+        assertTrue(call("readSection", "path", "A.java", "section", "A.java").text().contains("· A.java · file · "));
+        assertTrue(failed(call("readSection", "path", "build.gradle", "section", "nothing")));
+    }
+
+    @Test
     void aWholeBigClassIsNotReadButItsPartsAreListed() throws Exception {
         StringBuilder big = new StringBuilder("class Big {\n");
         for (int i = 0; i < 400; i++) big.append("    int method").append(i).append("() {\n        return ").append(i).append(" + 1000000;\n    }\n");

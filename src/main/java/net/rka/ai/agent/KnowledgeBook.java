@@ -41,9 +41,9 @@ import java.util.stream.Stream;
 public final class KnowledgeBook {
 
     /** The built-in recipes, by file name in {@code net/rka/ai/agent/recipes}. */
-    static final List<String> BUILT_IN = List.of("spring-boot-new");
+    static final List<String> BUILT_IN = List.of("spring-boot-new", "spring-mvc", "spring-webflux", "spring-boot-jpa", "spring-boot-r2dbc");
     static final int MAX_LESSONS = 100;
-    private static final int MAX_RECIPES = 2;
+    private static final int MAX_RECIPES = 3;
     private static final int MAX_LESSONS_SHOWN = 3;
     private static final Set<String> STOP = Set.of("with", "that", "this", "from", "into", "have", "will", "make", "sure", "then", "also",
             "should", "would", "could", "there", "their", "them", "than", "when", "what", "which", "where", "your", "about", "using", "used",
@@ -51,9 +51,25 @@ public final class KnowledgeBook {
     private static final ObjectMapper JSON = new ObjectMapper().enable(com.fasterxml.jackson.databind.SerializationFeature.INDENT_OUTPUT);
     private static volatile KnowledgeBook shared;
 
-    /** A recipe: its name, the keyword phrases that select it and its text. */
-    record Recipe(String id, List<String> keywords, String text) {
+    /**
+     * A recipe: its name, the keyword phrases of a goal that select it, the text of a project's build file that selects it ({@code build:},
+     * "spring-boot-starter-webflux": a feature in a reactive project gets the reactive know-how without the goal saying "reactive"), the
+     * classes of its framework by qualified name ({@code imports:}, for the imports a change needs: the project's libraries are not on
+     * this program's class path), whether only the plan needs it ({@code steps: plan}: how a project is made, which the edits and the
+     * repairs, after the setup, have no use for) and its text.
+     */
+    record Recipe(String id, List<String> keywords, List<String> build, List<String> unless, List<String> imports, boolean planOnly, String text) {
+        Recipe(String id, List<String> keywords, String text) {
+            this(id, keywords, List.of(), List.of(), List.of(), false, text);
+        }
     }
+
+    /** Which steps of a job the know-how is for: the plan (and its revision) gets all of it, the work (edits and repairs) what writes code. */
+    public enum Steps { PLAN, WORK }
+
+    /** The build files a project is told by, in the folder itself. */
+    static final List<String> BUILD_FILES = List.of("build.gradle", "build.gradle.kts", "pom.xml", "package.json", "pyproject.toml",
+            "requirements.txt", "Cargo.toml", "go.mod", "composer.json", "Gemfile");
 
     /** A lesson: the significant words of the goal it came from, what was learned, and when. */
     record Lesson(List<String> keywords, String text, String at) {
@@ -114,16 +130,36 @@ public final class KnowledgeBook {
         int end = text.indexOf("\n---", 4);
         if (end < 0) return java.util.Optional.empty();
         List<String> keywords = new ArrayList<>();
+        List<String> build = new ArrayList<>();
+        List<String> unless = new ArrayList<>();
+        List<String> imports = new ArrayList<>();
+        boolean planOnly = false;
         for (String line : text.substring(4, end).split("\n")) {
-            if (line.toLowerCase(Locale.ROOT).startsWith("keywords:")) {
+            String lower = line.toLowerCase(Locale.ROOT);
+            if (lower.startsWith("steps:")) {
+                planOnly = lower.substring("steps:".length()).strip().equals("plan");
+            } else if (lower.startsWith("keywords:")) {
                 for (String phrase : line.substring("keywords:".length()).split(",")) {
                     String normal = normal(phrase);
                     if (!normal.isBlank()) keywords.add(normal);
                 }
+            } else if (lower.startsWith("build:")) {
+                for (String marker : line.substring("build:".length()).split(",")) {
+                    if (!marker.isBlank()) build.add(marker.strip().toLowerCase(Locale.ROOT));
+                }
+            } else if (lower.startsWith("unless:")) {
+                for (String marker : line.substring("unless:".length()).split(",")) {
+                    if (!marker.isBlank()) unless.add(marker.strip().toLowerCase(Locale.ROOT));
+                }
+            } else if (lower.startsWith("imports:")) {
+                for (String type : line.substring("imports:".length()).split(",")) {
+                    if (type.strip().matches("[\\w.]+\\.[A-Z]\\w*")) imports.add(type.strip());
+                }
             }
         }
         String body = text.substring(end + 4).strip();
-        return keywords.isEmpty() || body.isEmpty() ? java.util.Optional.empty() : java.util.Optional.of(new Recipe(id, keywords, body));
+        return (keywords.isEmpty() && build.isEmpty()) || body.isEmpty() ? java.util.Optional.empty()
+                : java.util.Optional.of(new Recipe(id, keywords, build, unless, imports, planOnly, body));
     }
 
     // ---- what a goal gets ----
@@ -133,12 +169,27 @@ public final class KnowledgeBook {
      * failures about the same kind of work, cut to {@code maxChars}. "" when nothing matches.
      */
     public String forGoal(String goal, int maxChars) {
-        String normal = " " + normal(goal) + " ";
-        List<Recipe> matching = recipes.stream()
-                .filter(r -> score(r, normal) > 0)
-                .sorted(Comparator.comparingInt((Recipe r) -> score(r, normal)).reversed())
-                .limit(MAX_RECIPES).toList();
-        List<Lesson> lessons = lessonsFor(goal);
+        return forJob(goal, null, maxChars);
+    }
+
+    /**
+     * The know-how for a job: the recipes its goal names or its project's build file shows (see {@link #matching}), then the lessons, cut
+     * to {@code maxChars}. "" when nothing matches.
+     *
+     * @param folder the job's folder (null: the goal alone decides)
+     */
+    public String forJob(String goal, Path folder, int maxChars) {
+        return forJob(goal, folder, maxChars, Steps.PLAN);
+    }
+
+    /**
+     * The same for some steps of the job: {@link Steps#WORK} (an edit, a repair) gets neither the lessons, which are about the plan's
+     * setup commands, nor the recipes marked {@code steps: plan}. An edit of a new WebFlux project once carried both: the creation recipe
+     * and three old setup failures, 4,000 characters it had no use for.
+     */
+    public String forJob(String goal, Path folder, int maxChars, Steps steps) {
+        List<Recipe> matching = matching(goal, folder).stream().filter(r -> steps == Steps.PLAN || !r.planOnly()).toList();
+        List<Lesson> lessons = steps == Steps.PLAN ? lessonsFor(goal) : List.of();
         if (matching.isEmpty() && lessons.isEmpty()) return "";
         StringBuilder out = new StringBuilder();
         // What failed before comes first: it is short and decides things, and a cut at the budget takes the end of a recipe, not a lesson
@@ -152,12 +203,77 @@ public final class KnowledgeBook {
         return text.length() <= maxChars ? text : text.substring(0, maxChars) + "\n[... cut ...]";
     }
 
-    private static int score(Recipe recipe, String normalGoal) {
+    /**
+     * The classes the matching recipes name ({@code imports:}), by simple name: what a change may use of the job's frameworks. A name two
+     * recipes give different classes for is left out (it cannot be told).
+     */
+    public Map<String, String> knownTypes(String goal, Path folder) {
+        Map<String, String> byName = new LinkedHashMap<>();
+        Set<String> ambiguous = new LinkedHashSet<>();
+        for (Recipe recipe : matching(goal, folder)) {
+            for (String qualified : recipe.imports()) {
+                String name = qualified.substring(qualified.lastIndexOf('.') + 1);
+                String before = byName.putIfAbsent(name, qualified);
+                if (before != null && !before.equals(qualified)) ambiguous.add(name);
+            }
+        }
+        ambiguous.forEach(byName::remove);
+        return byName;
+    }
+
+    /** The recipes for a job, best first, at most {@link #MAX_RECIPES}: by the goal's words, and by the text of the project's build file. */
+    List<Recipe> matching(String goal, Path folder) {
+        String normal = " " + normal(goal) + " ";
+        String build = buildText(folder, goal);
+        return recipes.stream()
+                .filter(r -> score(r, normal, build) > 0)
+                .sorted(Comparator.comparingInt((Recipe r) -> score(r, normal, build)).reversed())
+                .limit(MAX_RECIPES).toList();
+    }
+
+    private static int score(Recipe recipe, String normalGoal, String buildText) {
+        // A recipe for one of two alternatives (Spring MVC or WebFlux, JPA or R2DBC) is ruled out by a sign of the other, in the goal or the build
+        for (String veto : recipe.unless()) {
+            String phrase = normal(veto);
+            if ((!phrase.isBlank() && normalGoal.contains(" " + phrase + " ")) || (!buildText.isEmpty() && buildText.contains(veto))) return 0;
+        }
         int score = 0;
         for (String keyword : recipe.keywords()) {
             if (normalGoal.contains(" " + keyword + " ")) score += keyword.split(" ").length; // a longer phrase is a better match
         }
+        for (String marker : recipe.build()) {
+            if (buildText.contains(marker)) score += 2; // what the project is made of is as good a sign as a two-word phrase
+        }
         return score;
+    }
+
+    /**
+     * The build files of the job's project, lower case: those of the folder, and those of a folder in it that the goal names (a folder of
+     * projects: only the one the job is about). "" without a folder or a build file.
+     */
+    static String buildText(Path folder, String goal) {
+        if (folder == null || !Files.isDirectory(folder)) return "";
+        StringBuilder text = new StringBuilder();
+        List<Path> dirs = new ArrayList<>(List.of(folder));
+        String normalGoal = " " + normal(goal) + " ";
+        try (Stream<Path> children = Files.list(folder)) {
+            children.filter(Files::isDirectory)
+                    .filter(d -> { String n = normal(d.getFileName().toString()); return !n.isBlank() && normalGoal.contains(" " + n + " "); })
+                    .limit(3).forEach(dirs::add);
+        } catch (IOException e) {
+            // the folder itself is enough
+        }
+        for (Path dir : dirs) {
+            for (String name : BUILD_FILES) {
+                Path file = dir.resolve(name);
+                try {
+                    if (Files.isRegularFile(file) && Files.size(file) < 200_000) text.append(Files.readString(file, StandardCharsets.UTF_8)).append('\n');
+                } catch (IOException | RuntimeException e) {
+                    // an unreadable build file tells nothing
+                }
+            }
+        }
+        return text.toString().toLowerCase(Locale.ROOT);
     }
 
     /** Lowercase, punctuation and separators as single spaces: "Spring-Boot, new" is "spring boot new". */
@@ -185,15 +301,45 @@ public final class KnowledgeBook {
                 .limit(MAX_LESSONS_SHOWN).toList();
     }
 
+    /** The start of the lesson of a failed setup command (the command follows, in backticks). */
+    static final String SETUP_FAILED = "A setup command failed: ";
+
+    /** The lesson of a setup command that failed when it ran (a command the client refused before running is not one: see {@link #refusedBeforeItRan}). */
+    static String setupLesson(String command, String result) {
+        return SETUP_FAILED + command + " -> " + result + ". Plan another way to get the same result.";
+    }
+
+    /**
+     * A lesson about a command that never ran: the client's own check refused it ({@code -> Error: ...}, no exit code). That says
+     * something about the client, which changes, not about the command: two such lessons ("writes bytes to tar.exe, a binary file") stayed
+     * in every plan's know-how after the check was fixed, and the model doubted the recipe's command because of them.
+     */
+    static boolean refusedBeforeItRan(String lesson) {
+        return lesson.startsWith(SETUP_FAILED) && lesson.contains(" -> Error: ");
+    }
+
+    /** Forgets the lessons about this very command: it has just worked, so its failure was not the command's (a flaky download, a fixed check). */
+    public synchronized void worked(String command) {
+        String start = SETUP_FAILED + command.replaceAll("\\s+", " ").strip() + " -> ";
+        List<Lesson> all = readLessons();
+        List<Lesson> kept = all.stream().filter(l -> !l.text().startsWith(start)).toList();
+        if (kept.size() < all.size()) write(kept);
+    }
+
     /** Remembers what failed, for goals that share words with {@code goal}; the same lesson twice is kept once. Best effort. */
     public synchronized void learn(String goal, String lesson) {
         String text = lesson.replaceAll("\\s+", " ").strip();
         List<String> words = words(goal);
-        if (text.isEmpty() || words.isEmpty() || lessonsFile == null) return;
+        if (text.isEmpty() || words.isEmpty() || lessonsFile == null || refusedBeforeItRan(text)) return;
         List<Lesson> all = new ArrayList<>(readLessons());
         if (all.stream().anyMatch(l -> l.text().equals(text))) return;
         all.add(new Lesson(words, text, Instant.now().toString()));
         if (all.size() > MAX_LESSONS) all = new ArrayList<>(all.subList(all.size() - MAX_LESSONS, all.size()));
+        write(all);
+    }
+
+    private void write(List<Lesson> all) {
+        if (lessonsFile == null) return;
         try {
             Files.createDirectories(lessonsFile.toAbsolutePath().getParent());
             ArrayNode array = JSON.createArrayNode();
@@ -217,7 +363,8 @@ public final class KnowledgeBook {
             for (JsonNode node : root) {
                 List<String> keywords = new ArrayList<>();
                 node.path("keywords").forEach(k -> keywords.add(k.asText()));
-                lessons.add(new Lesson(keywords, node.path("text").asText(""), node.path("at").asText("")));
+                Lesson lesson = new Lesson(keywords, node.path("text").asText(""), node.path("at").asText(""));
+                if (!refusedBeforeItRan(lesson.text())) lessons.add(lesson);
             }
             return lessons;
         } catch (IOException | RuntimeException e) {

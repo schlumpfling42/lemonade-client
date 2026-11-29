@@ -66,7 +66,7 @@ final class StreamingChatModelAdapter implements ChatModel {
     public ChatResponse chat(ChatRequest request) {
         AtomicBoolean first = new AtomicBoolean(true);
         try {
-            return once(request, first);
+            return TextToolCalls.recover(request, once(request, first));
         } catch (RuntimeException e) {
             if (!first.get() || !connectionBroke(e)) throw e;
             AgentLog.current().line("   the connection to the model server broke before a reply (" + e.getMessage()
@@ -77,7 +77,7 @@ final class StreamingChatModelAdapter implements ChatModel {
                 Thread.currentThread().interrupt();
                 throw e;
             }
-            return once(request, first);
+            return TextToolCalls.recover(request, once(request, first));
         }
     }
 

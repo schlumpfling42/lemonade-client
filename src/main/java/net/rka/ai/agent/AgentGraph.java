@@ -996,11 +996,11 @@ public class AgentGraph {
      */
     @Offers(tools = {"findParts", "searchFiles", "readSection", "outline"}, edges = {
             @Offers.Edge(name = "agent", does = "one model call, all tools, answers in text",
-                    useWhen = "question, explanation, example, file handling (list, find, delete, move)"),
+                    useWhen = "question, explanation, example, file handling (list, find, delete, move); never adding or changing code"),
             @Offers.Edge(name = "job_plan", does = "coding job: choose files, plan, approval, edit, build",
                     useWhen = "the request names the class or method and what to change"),
             @Offers.Edge(name = "job_study", does = "coding job: read code first, then plan, approval, edit, build",
-                    useWhen = "the change touches several places or hooks into existing code"),
+                    useWhen = "adding or changing a feature in a project: several parts (an entity, a service, a controller, a test), a new endpoint or dialog, a change that hooks into existing code"),
             @Offers.Edge(name = "job_free", does = "coding job without a plan, works with tools, then build",
                     useWhen = "cause unknown, something fails, commands must be run")})
     @Node("analyze")

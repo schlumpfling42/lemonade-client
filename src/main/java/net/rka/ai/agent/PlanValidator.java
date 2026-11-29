@@ -105,9 +105,34 @@ final class PlanValidator {
         }
         for (Command command : plan.setup()) checkCommand(command, folder, errors);
         for (Command command : plan.verify()) checkCommand(command, folder, errors);
+        String unmade = unmadeProject(folder, plan, changes);
+        if (unmade != null) errors.add(unmade);
         List<Command> verify = plan.verify().isEmpty() ? defaultVerify(folder, plan, changes) : plan.verify();
         return new Result(plan.with(List.of(), VerifyDefaults.normalize(folder, plan.setup()), changes,
                 VerifyDefaults.normalize(folder, verify)), errors, remarks);
+    }
+
+    private static final Pattern BUILD_TOOL = Pattern.compile("(?i)\\b(gradlew|mvnw|gradle|mvn|npm|npx|yarn|pnpm|cargo|go|dotnet|pytest|poetry|composer|bundle)\\b");
+
+    /**
+     * Why a plan cannot build what it makes, or null: it only creates files in a folder that does not exist yet, verifies with a build tool,
+     * and has neither a setup command nor a build file among its files, so nothing makes the project the tool needs. A reactive creation
+     * plan once listed the controller and its test and left out the Initializr command the know-how gave: the files landed in a bare
+     * folder and the build could not start. Any framework: a {@code npm test} of a folder without package.json is the same.
+     */
+    static String unmadeProject(Path folder, CodingPlan plan, List<Change> changes) {
+        if (!plan.setup().isEmpty() || changes.isEmpty()) return null;
+        if (!CodingGraph.newProjectFolder(folder, plan.with(List.of(), List.of(), changes, List.of()))) return null;
+        if (plan.verify().stream().noneMatch(c -> BUILD_TOOL.matcher(c.command()).find())) return null;
+        for (Change change : changes) {
+            String name = path(change.file());
+            if (KnowledgeBook.BUILD_FILES.contains(name.substring(name.lastIndexOf('/') + 1))) return null;
+        }
+        String top = path(changes.getFirst().file());
+        top = top.substring(0, top.indexOf('/'));
+        return "The plan writes files into " + top + "/, which does not exist yet, but has no setup command and no build file: nothing makes the"
+                + " project, so `" + plan.verify().getFirst().command() + "` cannot run. Put the command that generates the project (the know-how"
+                + " names it) in \"setup\", before the changes.";
     }
 
     /**
@@ -204,6 +229,12 @@ final class PlanValidator {
             }
             try {
                 String text = Files.readString(file);
+                if (namesTheMemberItself(text, section.start(), section.end(), change.anchor())) {
+                    // "after, anchor `@Test void createThenList() {`": the anchor is the member's own head, which is the member: the
+                    // change goes next to it (a new test method after the existing one). Refused, the plan was sent back twice and the job stopped
+                    AgentLog.current().line("   - " + where + "the anchor is the head of " + section.id() + ": the change goes " + action.json() + " the member");
+                    return new Change(relative, section.id(), action, change.intent());
+                }
                 JavaAnchors.find(text, section.start(), section.end(), change.anchor());
             } catch (IOException | RuntimeException e) {
                 errors.add(where + e.getMessage());
@@ -212,6 +243,24 @@ final class PlanValidator {
             return new Change(relative, section.id(), action, change.intent(), change.anchor());
         }
         return new Change(relative, section.id(), action, change.intent());
+    }
+
+    /**
+     * Whether every line of the anchor is a line of the member's head (its annotations and declaration, up to the line with its opening
+     * brace): then the anchor names the member, not a line in its body.
+     */
+    static boolean namesTheMemberItself(String text, int start, int end, String anchor) {
+        List<String> lines = List.of(text.replace("\r\n", "\n").split("\n", -1));
+        StringBuilder head = new StringBuilder();
+        for (int i = start; i <= end && i <= lines.size() && i < start + 8; i++) {
+            String line = lines.get(i - 1).strip();
+            head.append(line).append(' ');
+            if (line.contains("{")) break;
+        }
+        String joinedHead = head.toString().replaceAll("\\s+", " ").strip();
+        String wanted = anchor.replaceAll("\\s+", " ").strip();
+        // a declaration (it has the parameter list), alone or with its annotations, on one line or several
+        return wanted.contains("(") && joinedHead.contains(wanted);
     }
 
     /**

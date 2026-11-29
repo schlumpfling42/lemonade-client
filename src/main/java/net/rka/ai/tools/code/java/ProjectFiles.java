@@ -16,10 +16,31 @@ public final class ProjectFiles {
 
     private final Path root;
     private final JavaWorkspaces workspaces;
+    private final java.util.Map<String, String> frameworkTypes;
 
     public ProjectFiles(Path root, JavaWorkspaces workspaces) {
+        this(root, workspaces, java.util.Map.of());
+    }
+
+    /** @param frameworkTypes the classes of the project's frameworks by simple name (what the job's know-how names), for imports */
+    public ProjectFiles(Path root, JavaWorkspaces workspaces, java.util.Map<String, String> frameworkTypes) {
         this.root = root;
         this.workspaces = workspaces;
+        this.frameworkTypes = java.util.Map.copyOf(frameworkTypes);
+    }
+
+    /**
+     * The classes of the project's libraries by simple name, for the imports a change needs: what the project's Java files import (its
+     * real use comes first), then what the know-how of its frameworks names.
+     */
+    public java.util.Map<String, String> libraryTypes() {
+        java.util.Map<String, String> types = new java.util.HashMap<>(frameworkTypes);
+        workspaces.workspace(root).ifPresent(w -> {
+            List<String> texts = new java.util.ArrayList<>();
+            for (String path : w.paths()) w.text(path).ifPresent(texts::add);
+            types.putAll(JavaImports.importedIn(texts));
+        });
+        return types;
     }
 
     /** The workspace when the file is a Java file of a Java project, with the file's path in it. */

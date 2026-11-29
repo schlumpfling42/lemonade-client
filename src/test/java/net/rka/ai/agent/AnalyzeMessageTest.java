@@ -62,6 +62,8 @@ class AnalyzeMessageTest {
         assertEquals(List.of(SystemMessage.from(AnalyzeMessage.SYSTEM), UserMessage.from("first question"), AiMessage.from("first answer"), UserMessage.from("add subtract")),
                 request.messages(), "the agent's own system prompt is left out; the rest is the conversation as it is");
         assertEquals(ToolChoice.REQUIRED, request.parameters().toolChoice());
+        assertEquals(Boolean.FALSE, ((dev.langchain4j.model.openai.OpenAiChatRequestParameters) request.parameters()).parallelToolCalls(),
+                "one call is the answer: the server ends it after that call");
     }
 
     @Test

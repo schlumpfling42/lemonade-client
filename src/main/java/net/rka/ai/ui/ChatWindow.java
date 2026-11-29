@@ -414,6 +414,8 @@ public class ChatWindow extends Application {
         List<ChatMessage> snapshot = List.copyOf(history);
         String thread = threadId;
         wireGate.conversation(thread); // the calls of this turn belong to this conversation in the traffic sidebar
+        // and are numbered after the ones it already has: after a restart the count began at 1 again, and "call 1" named two calls
+        wireGate.numberAfter(traffic().lastNumber(thread));
         String title = conversationTitle;
         Settings own = conversationSettings;
         // What this run uses: the conversation's folder, global + conversation trusted commands

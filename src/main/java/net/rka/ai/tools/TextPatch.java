@@ -63,6 +63,7 @@ public final class TextPatch {
         order.sort(Comparator.comparingInt((Integer h) -> at[h]).reversed());
         int added = 0;
         int removed = 0;
+        boolean tabs = indentsWithTabs(lines);
         for (int h : order) {
             Hunk hunk = hunks.get(h);
             int position = at[h];
@@ -78,7 +79,7 @@ public final class TextPatch {
                     }
                     default -> {
                         added++;
-                        replacement.add(line.text().isBlank() ? "" : " ".repeat(Math.max(0, indentOf(line.text()) + delta)) + line.text().strip());
+                        replacement.add(line.text().isBlank() ? "" : indentation(Math.max(0, indentOf(line.text()) + delta), tabs) + line.text().strip());
                     }
                 }
             }
@@ -161,6 +162,25 @@ public final class TextPatch {
                 : "line " + (bestLength + 1) + " of it (`" + old.get(bestLength).strip() + "`) is not what is at line " + (firstLine + best + bestLength)
                 + " (`" + (best + bestLength < lines.size() ? lines.get(best + bestLength).strip() : "the end") + "`)";
         throw new IllegalArgumentException("Hunk " + number + " does not fit: " + where + ". Read it again and copy the lines that stay");
+    }
+
+    /**
+     * Whether the text indents with tabs: most of its indented lines start with one. An added line is written in the file's own
+     * indentation: always spaces mixed four-space lines into a Spring Initializr project, which indents with tabs.
+     */
+    static boolean indentsWithTabs(List<String> lines) {
+        int tabs = 0;
+        int spaces = 0;
+        for (String line : lines) {
+            if (line.startsWith("\t")) tabs++;
+            else if (line.startsWith(" ") && !line.isBlank()) spaces++;
+        }
+        return tabs > spaces;
+    }
+
+    /** {@code width} columns of indentation (a tab is four), in tabs when the file uses them. */
+    private static String indentation(int width, boolean tabs) {
+        return tabs ? "\t".repeat(width / 4) + " ".repeat(width % 4) : " ".repeat(width);
     }
 
     private static int indentOf(String line) {

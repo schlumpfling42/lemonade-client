@@ -22,6 +22,9 @@ public final class BinaryFiles {
     private static final Pattern REDIRECT = Pattern.compile("(?i)>>?\\s*[^\\s|;&]*\\.(" + String.join("|", EXTENSIONS) + ")\\b");
     private static final Pattern BINARY_NAME = Pattern.compile("(?i)[\\w./\\\\:$'\"-]*\\.(" + String.join("|", EXTENSIONS) + ")\\b");
 
+    private static final Pattern DIRECTORY = Pattern.compile("(?i)New-Item\\s+(?:-Force\\s+)?-ItemType\\s+Directory(?:\\s+-Force)?");
+    private static final Pattern PROGRAM = Pattern.compile("(?i)\\b(?:curl|tar|powershell|pwsh|java|javac|git|python|python3|node|ssh|scp|cmd)\\.exe\\b");
+
     private BinaryFiles() {
     }
 
@@ -37,6 +40,10 @@ public final class BinaryFiles {
     /** The reason a command is refused, or empty: it writes text or bytes to a file whose name says it is binary. */
     public static Optional<String> refusalForCommand(String command) {
         if (command == null) return Optional.empty();
+        // Making a folder writes no file, and curl.exe or tar.exe is the program that runs, not a file the command makes: the setup that
+        // downloads and unpacks a project ("New-Item -ItemType Directory X | Out-Null; tar.exe -xf X.zip -C X") was refused as a write to tar.exe
+        command = DIRECTORY.matcher(command).replaceAll(" ");
+        command = PROGRAM.matcher(command).replaceAll(" ");
         if (!REDIRECT.matcher(command).find() && !WRITER.matcher(command).find()) return Optional.empty();
         Matcher name = BINARY_NAME.matcher(command);
         if (!name.find()) return Optional.empty();

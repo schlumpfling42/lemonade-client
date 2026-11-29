@@ -62,6 +62,41 @@ class PlanValidatorTest {
     }
 
     @Test
+    void anAnchorThatIsTheMembersOwnHeadPutsTheChangeNextToTheMember() {
+        String test = "class BookTest {\n\n\t@Test\n\tvoid createThenListAndGet() {\n\t\tclient.post();\n\t}\n}\n";
+        // the author-search run: "after" BookTest.createThenListAndGet() with the anchor "@Test\n\tvoid createThenListAndGet() {"
+        assertTrue(PlanValidator.namesTheMemberItself(test, 3, 6, "@Test \tvoid createThenListAndGet() {"));
+        assertTrue(PlanValidator.namesTheMemberItself(test, 3, 6, "@Test\n\tvoid createThenListAndGet() {"));
+        assertTrue(PlanValidator.namesTheMemberItself(test, 3, 6, "void createThenListAndGet()"));
+        // a line of the body is a real anchor, and a bare brace names nothing
+        assertFalse(PlanValidator.namesTheMemberItself(test, 3, 6, "client.post();"));
+        assertFalse(PlanValidator.namesTheMemberItself(test, 3, 6, "{"));
+
+        Change after = new Change("src/App.java", "App.run()", Action.AFTER, "add stop()", "void run() {");
+        PlanValidator.Result result = PlanValidator.validate(plan(after), folder);
+        assertTrue(result.valid(), result.errors().toString());
+        assertFalse(result.plan().changes().getFirst().anchored(), "the change goes after the member, not into it");
+    }
+
+    @Test
+    void aPlanThatWritesIntoAFolderNoSetupMakesAndBuildsItWithAToolIsSentBack() {
+        // The reactive creation run: the controller and its test, `gradlew test`, and no Initializr command
+        Change controller = new Change("rx/src/main/java/com/example/rx/HelloController.java", "", Action.CREATE, "GET /hello");
+        Change test = new Change("rx/src/test/java/com/example/rx/HelloControllerTest.java", "", Action.CREATE, "its test");
+        List<Command> gradle = List.of(new Command(".\\gradlew.bat test", "rx"));
+
+        PlanValidator.Result bare = PlanValidator.validate(plan(List.of(controller, test), List.of(), gradle), folder);
+        assertFalse(bare.valid());
+        assertTrue(bare.errors().getFirst().contains("no setup command") && bare.errors().getFirst().contains("rx/"), bare.errors().toString());
+
+        // with the setup, with its own build file, or without a build tool to run, the plan is fine
+        assertTrue(PlanValidator.validate(plan(List.of(controller, test), List.of(new Command("curl.exe -sSL https://start.spring.io/starter.zip -o rx.zip", "")), gradle), folder).valid());
+        Change pom = new Change("rx/package.json", "", Action.CREATE, "the project");
+        assertTrue(PlanValidator.validate(plan(List.of(pom, controller), List.of(), List.of(new Command("npm test", "rx"))), folder).valid());
+        assertTrue(PlanValidator.validate(plan(List.of(controller), List.of(), List.of(new Command("javac rx/src/main/java/com/example/rx/HelloController.java", ""))), folder).valid());
+    }
+
+    @Test
     void aChangeToTheImportsOfAJavaFileIsLeftOutBecauseTheJobAddsImportsItself() {
         Change imports = new Change("src/App.java", "imports", Action.REPLACE, "import Alert");
         Change real = new Change("src/App.java", "App.run()", Action.REPLACE, "do it");

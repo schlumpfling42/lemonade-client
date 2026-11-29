@@ -43,6 +43,7 @@ class ControlToolsTest {
         public JsonNode held() { return node("held"); }
         public String release(String editedText) { calls.add("release(" + editedText + ")"); return "released"; }
         public String cancelHeld() { calls.add("cancelHeld"); return "cancelled"; }
+        public String sendAgain(String editedRequest) { calls.add("sendAgain(" + editedRequest + ")"); return "sent again"; }
         public JsonNode holds(Boolean requests, Boolean answers) { return node("holds(" + requests + "," + answers + ")"); }
         public JsonNode approvals() { return node("approvals"); }
         public String answer(String id, JsonNode arguments) { calls.add("answer(" + id + "," + arguments + ")"); return "answered"; }
@@ -65,11 +66,18 @@ class ControlToolsTest {
     }
 
     @Test
+    void retryPassesTheEditedRequestOrNone() throws Exception {
+        assertEquals("sent again", call("traffic_retry", "{}"));
+        call("traffic_retry", "{\"text\":\"=== user ===\\nagain\"}");
+        assertEquals(List.of("sendAgain(null)", "sendAgain(=== user ===\nagain)"), app.calls);
+    }
+
+    @Test
     void everyAspectOfTheCommunicationHasATool() {
         assertEquals(java.util.Set.of(
                 "app_status", "conversations_list", "conversation_get", "conversation_new", "conversation_open", "conversation_rename",
                 "conversation_delete", "message_send", "turn_stop", "turn_wait", "traffic_list", "traffic_call", "traffic_held",
-                "traffic_release", "traffic_cancel", "holds_set", "approvals_pending", "approval_answer", "settings_get", "settings_set",
+                "traffic_release", "traffic_cancel", "traffic_retry", "holds_set", "approvals_pending", "approval_answer", "settings_get", "settings_set",
                 "memory_get", "context_reset", "log_tail", "skills_list"), tools.keySet());
         tools.values().forEach(tool -> {
             assertTrue(tool.description().length() > 20, tool.name());

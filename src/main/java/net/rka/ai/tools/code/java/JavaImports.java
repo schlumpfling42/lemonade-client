@@ -32,6 +32,26 @@ public final class JavaImports {
 
     private static volatile Map<String, Set<String>> library;
 
+    private static final Pattern SINGLE_IMPORT = Pattern.compile("^import\\s+([\\w.]+\\.([A-Z]\\w*))\\s*;", Pattern.MULTILINE);
+
+    /**
+     * The classes the files import by name ({@code import reactor.core.publisher.Mono;}), by simple name: the project's own use of its
+     * libraries, which are not on this program's class path. A name imported from two places is left out.
+     */
+    public static Map<String, String> importedIn(Iterable<String> texts) {
+        Map<String, String> byName = new HashMap<>();
+        Set<String> ambiguous = new java.util.HashSet<>();
+        for (String text : texts) {
+            Matcher m = SINGLE_IMPORT.matcher(text);
+            while (m.find()) {
+                String before = byName.putIfAbsent(m.group(2), m.group(1));
+                if (before != null && !before.equals(m.group(1))) ambiguous.add(m.group(2));
+            }
+        }
+        ambiguous.forEach(byName::remove);
+        return byName;
+    }
+
     private JavaImports() {
     }
 
@@ -42,6 +62,15 @@ public final class JavaImports {
      * @return the file with the imports added (the same text when none was needed or none could be told)
      */
     public static String add(String fileText, String written, Set<String> projectTypes) {
+        return add(fileText, written, projectTypes, Map.of());
+    }
+
+    /**
+     * @param known the classes of the project's libraries by simple name (what its files import, what the know-how of its frameworks names),
+     *              for a name neither the project nor this program's class path has: they are not on it, so a patch that used
+     *              {@code @RequestParam} or {@code Mono} could not be given its import
+     */
+    public static String add(String fileText, String written, Set<String> projectTypes, Map<String, String> known) {
         // project classes of the file's own package need no import; the others do
         Matcher pkg = PACKAGE_LINE.matcher(fileText);
         String own = pkg.find() ? pkg.group().replaceAll("^package\\s+|\\s*;.*\\s*$", "") : "";
@@ -52,7 +81,7 @@ public final class JavaImports {
         List<String> imported = importedPackages(fileText);
         Set<String> toAdd = new TreeSet<>();
         for (String name : names) {
-            String found = resolve(name, projectTypes, imported);
+            String found = resolve(name, projectTypes, imported, known);
             if (found != null) toAdd.add(found);
         }
         return toAdd.isEmpty() ? fileText : insert(fileText, toAdd);
@@ -85,13 +114,40 @@ public final class JavaImports {
         return last == 0 ? fileText : out.append(fileText.substring(last)).toString();
     }
 
+    /**
+     * Removes the single-type imports whose class the file does not use: a model adds some out of habit ({@code import lombok.Getter;} in a
+     * project without Lombok), and the build fails on a line nothing needs. An unused import is never needed, so taking it out is safe;
+     * a name in a comment or a string counts as used, static and wildcard imports stay.
+     */
+    public static String dropUnused(String fileText) {
+        String body = PLAIN_IMPORT.matcher(fileText).replaceAll("");
+        body = PACKAGE_LINE.matcher(body).replaceAll("");
+        Matcher m = PLAIN_IMPORT.matcher(fileText);
+        StringBuilder out = new StringBuilder();
+        int last = 0;
+        while (m.find()) {
+            if (m.group().startsWith("import static") || Pattern.compile("\\b" + Pattern.quote(m.group(2)) + "\\b").matcher(body).find()) continue;
+            out.append(fileText, last, m.start());
+            last = m.end();
+        }
+        return last == 0 ? fileText : out.append(fileText.substring(last)).toString();
+    }
+
     /** The qualified name for a simple name, or null when it cannot be told. */
     static String resolve(String name, Set<String> projectTypes, List<String> importedPackages) {
+        return resolve(name, projectTypes, importedPackages, Map.of());
+    }
+
+    static String resolve(String name, Set<String> projectTypes, List<String> importedPackages, Map<String, String> known) {
         List<String> project = projectTypes.stream().filter(q -> q.equals(name) || q.endsWith("." + name)).sorted().toList();
         if (project.size() == 1) return project.getFirst();
         if (project.size() > 1) return null;
+        // What the project imports and its frameworks name come before this program's class path: @Component is Spring's, not java.awt's
+        String framework = known.get(name);
+        if (framework != null) return framework;
         List<String> candidates = new ArrayList<>(library().getOrDefault(name, Set.of()));
-        if (candidates.size() <= 1) return candidates.isEmpty() ? null : candidates.getFirst();
+        if (candidates.isEmpty()) return null;
+        if (candidates.size() <= 1) return candidates.getFirst();
         candidates = narrow(candidates, c -> importedPackages.contains(packageOf(c)));
         if (candidates.size() > 1) candidates = narrow(candidates, c -> PREFERRED.contains(packageOf(c)));
         if (candidates.size() > 1) {

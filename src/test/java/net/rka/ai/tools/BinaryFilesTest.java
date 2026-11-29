@@ -29,5 +29,8 @@ class BinaryFilesTest {
         assertFalse(BinaryFiles.refusalForCommand(".\\gradlew.bat build --no-daemon").isPresent());
         assertFalse(BinaryFiles.refusalForCommand("Expand-Archive -Path x.zip -DestinationPath out").isPresent());
         assertFalse(BinaryFiles.refusalForCommand("echo hello > notes.txt").isPresent());
+        // The setup of the creation run that was refused as a write to tar.exe and had to be planned again (about 6 minutes)
+        assertFalse(BinaryFiles.refusalForCommand("New-Item -ItemType Directory -Force app | Out-Null; tar.exe -xf app.zip -C app; Remove-Item app.zip").isPresent());
+        assertFalse(BinaryFiles.refusalForCommand("curl.exe -sSL \"https://x/y.zip\" -o app.zip; New-Item -ItemType Directory -Force app | Out-Null").isPresent());
     }
 }

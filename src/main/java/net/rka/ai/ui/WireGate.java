@@ -45,6 +45,11 @@ public final class WireGate implements ModelGate {
         return conversation;
     }
 
+    /** The next call gets a number above {@code n} (the highest one the conversation already has); numbers never go down. */
+    void numberAfter(int n) {
+        counter.accumulateAndGet(n, Math::max);
+    }
+
     void holdRequests(boolean hold) {
         this.holdRequests = hold;
     }
@@ -123,6 +128,7 @@ public final class WireGate implements ModelGate {
             Thread.currentThread().interrupt();
             throw new CancellationException("stopped by the user");
         } catch (ExecutionException e) {
+            if (e.getCause() instanceof ModelGate.SendAgain again) throw again; // the answer was thrown away: GatedChatModel sends again
             throw e.getCause() instanceof CancellationException cancelled ? cancelled : new CancellationException(String.valueOf(e.getCause()));
         } catch (CancellationException e) {
             throw new CancellationException("the call was cancelled by the user");

@@ -2,6 +2,7 @@ package net.rka.ai.tools.code.java;
 
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -51,6 +52,51 @@ class JavaImportsTest {
 
         assertTrue(result.contains("import net.rka.ai.agent.Ledger;"), result);
         assertFalse(result.contains("import net.rka.ai.ui.ChatWindow;"), result);
+    }
+
+    @Test
+    void theClassesOfTheProjectsFrameworksGetTheirImportEvenThoughTheirJarsAreNotOnThisClassPath() {
+        // The author-search run: a controller patch used @RequestParam and the build failed on the missing import
+        java.util.Map<String, String> known = java.util.Map.of(
+                "RequestParam", "org.springframework.web.bind.annotation.RequestParam",
+                "GetMapping", "org.springframework.web.bind.annotation.GetMapping",
+                "Flux", "reactor.core.publisher.Flux",
+                "Component", "org.springframework.stereotype.Component");
+        String result = JavaImports.add(FILE, "@GetMapping\npublic Flux<Book> list(@RequestParam(required = false) String author) { return null; }",
+                Set.of("com.example.Book"), known);
+
+        assertTrue(result.contains("import org.springframework.web.bind.annotation.RequestParam;"), result);
+        assertTrue(result.contains("import org.springframework.web.bind.annotation.GetMapping;"), result);
+        assertTrue(result.contains("import reactor.core.publisher.Flux;"), result);
+        // the framework's class wins over a class of the same name on this program's class path (java.awt.Component)
+        String component = JavaImports.add(FILE, "@Component\nclass Clock {}", Set.of(), known);
+        assertTrue(component.contains("import org.springframework.stereotype.Component;") && !component.contains("java.awt"), component);
+        // without the know-how nothing is guessed for a name this class path does not have
+        assertFalse(JavaImports.add(FILE, "Flux<String> f = null;", Set.of()).contains("Flux;"));
+    }
+
+    @Test
+    void anImportTheFileDoesNotUseIsTakenOutAndOneItUsesStays() {
+        // The reactive creation run: the test imported lombok.AllArgsConstructor and lombok.Getter, used neither, and the build failed
+        String test = "package com.example;\n\nimport org.junit.jupiter.api.Test;\nimport lombok.AllArgsConstructor;\nimport lombok.Getter;\n"
+                + "import static org.x.Y.get;\nimport java.util.*;\nimport java.util.List; // a list\n\n"
+                + "/** Uses {@link List}. */\nclass HelloTest {\n\t@Test\n\tvoid hello() { get(); }\n}\n";
+
+        String result = JavaImports.dropUnused(test);
+
+        assertFalse(result.contains("lombok"), result);
+        assertTrue(result.contains("import org.junit.jupiter.api.Test;") && result.contains("import static org.x.Y.get;")
+                && result.contains("import java.util.*;") && result.contains("import java.util.List;"), result);
+        assertEquals(FILE, JavaImports.dropUnused(FILE.replace("class View {", "class View { Map<String, Color> m;")).replace(" Map<String, Color> m;", ""));
+    }
+
+    @Test
+    void whatTheProjectsFilesImportIsKnownAndANameImportedFromTwoPlacesIsNot() {
+        java.util.Map<String, String> imported = JavaImports.importedIn(List.of(
+                "import reactor.core.publisher.Mono;\nimport static org.x.Y.z;\nimport com.a.Id;\nclass A {}",
+                "import com.b.Id;\nimport reactor.core.publisher.Mono;\nimport java.util.*;\nclass B {}"));
+
+        assertEquals(java.util.Map.of("Mono", "reactor.core.publisher.Mono"), imported);
     }
 
     @Test

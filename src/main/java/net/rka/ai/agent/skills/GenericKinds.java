@@ -95,7 +95,7 @@ import java.util.regex.PatternSyntaxException;
 public final class GenericKinds {
 
     /** Variables every skill has: the call's arguments as text, the trusted folder, the environment summary. */
-    public static final Set<String> BUILT_IN_VARIABLES = Set.of("goal", "folder", "environment", "knowledge");
+    public static final Set<String> BUILT_IN_VARIABLES = Set.of("goal", "folder", "environment", "knowledge", "projectMap");
     /** The variable holding the inputs: {@code {{input.<name>}}}. */
     public static final String INPUT = "input";
     /** The outcome of a {@code branch} when no case matches. */
@@ -162,6 +162,10 @@ public final class GenericKinds {
                 .filter(node -> runtime.kinds().containsKey(node.kind()))
                 .anyMatch(node -> runtime.kinds().get(node.kind()).reads(node).stream()
                         .anyMatch(path -> path.equals("environment") || path.startsWith("environment.")));
+        boolean needsProjectMap = skill.nodes().stream()
+                .filter(node -> runtime.kinds().containsKey(node.kind()))
+                .anyMatch(node -> runtime.kinds().get(node.kind()).reads(node).stream()
+                        .anyMatch(path -> path.equals("projectMap") || path.startsWith("projectMap.")));
         return (state, config) -> {
             List<ToolExecutionRequest> calls = state.unansweredToolCalls();
             ToolExecutionRequest start = calls.stream().filter(c -> skill.toolName().equals(c.name())).findFirst()
@@ -181,7 +185,10 @@ public final class GenericKinds {
             vars.put("folder", state.workFolder().toAbsolutePath().toString());
             if (needsEnvironment) vars.put("environment", environmentSummary());
             // What the client knows about this kind of work (recipes, earlier failures); "" when nothing matches
-            vars.put("knowledge", net.rka.ai.agent.KnowledgeBook.shared().forGoal(String.valueOf(vars.get("goal")), 4_500));
+            // The files of the trusted folder with their line counts: without it a research step listed the project one folder at a time (11 calls)
+            if (needsProjectMap) vars.put("projectMap", net.rka.ai.agent.ProjectMap.of(state.workFolder(), String.valueOf(vars.get("goal"))));
+            // by the goal's words and the project's build file (a feature in a WebFlux project gets the reactive know-how unasked)
+            vars.put("knowledge", net.rka.ai.agent.KnowledgeBook.shared().forJob(String.valueOf(vars.get("goal")), state.workFolder(), 7_500));
 
             Map<String, Object> updates = new HashMap<>();
             updates.put(State.MESSAGES, refused);
@@ -426,11 +433,13 @@ public final class GenericKinds {
     }
 
     /** {@code {{goal}}}: the arguments as "name: value" lines, or the raw text when they aren't a JSON object. */
-    private static String goal(ToolExecutionRequest call, Map<String, Object> arguments) {
+    static String goal(ToolExecutionRequest call, Map<String, Object> arguments) {
         if (arguments.isEmpty()) {
             String raw = Objects.requireNonNullElse(call.arguments(), "").strip();
             return raw.equals("{}") ? "" : raw;
         }
+        // One argument is the goal itself: "goal: Add a Book feature" made the roadmap's prompt read "Coding goal: goal: Add ..."
+        if (arguments.size() == 1 && arguments.values().iterator().next() instanceof String only) return only;
         List<String> lines = new ArrayList<>();
         arguments.forEach((name, value) -> lines.add(name + ": " + (value instanceof String text ? text : json(value))));
         return String.join("\n", lines);

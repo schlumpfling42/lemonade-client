@@ -64,6 +64,12 @@ public interface AppControl {
     /** Cancels the held call: it fails like a call the server refused. */
     String cancelHeld();
 
+    /**
+     * Throws the held answer away and sends its request again, as it was or as {@code editedRequest} (the request's text format): the new
+     * answer comes back as a new call, held again when answers are held.
+     */
+    String sendAgain(String editedRequest);
+
     /** Sets (when given) and returns the two hold boxes. */
     JsonNode holds(Boolean requests, Boolean answers);
 

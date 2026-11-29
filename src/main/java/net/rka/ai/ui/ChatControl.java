@@ -284,7 +284,8 @@ final class ChatControl implements AppControl {
     @Override
     public JsonNode trafficCall(String conversation, int n) {
         return fx(() -> {
-            for (var entry : window.traffic().entries(conversation)) {
+            // the newest call of that number (traffic saved before the numbering continued across restarts may repeat one)
+            for (var entry : window.traffic().entries(conversation).reversed()) {
                 if (entry.n() != n) continue;
                 ObjectNode call = JSON.createObjectNode();
                 call.put("n", entry.n()).put("line", entry.line()).put("settings", entry.settings()).put("request", entry.request());
@@ -313,6 +314,11 @@ final class ChatControl implements AppControl {
     @Override
     public String cancelHeld() {
         return fx(() -> window.traffic().cancelHeld());
+    }
+
+    @Override
+    public String sendAgain(String editedRequest) {
+        return fx(() -> window.traffic().sendAgain(editedRequest));
     }
 
     @Override

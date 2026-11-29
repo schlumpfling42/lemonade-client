@@ -32,4 +32,21 @@ public interface ModelGate {
     /** The call failed after {@link #beforeSend} (the server refused, a timeout, a stop): the gate lets go of it. */
     default void failed(ChatRequest sent, RuntimeException error) {
     }
+
+    /**
+     * Thrown by {@link #beforeUse} when the person throws the answer away and wants the request sent again ({@code request}: their
+     * version of it, null for the same one). {@link GatedChatModel} sends it again through {@link #beforeSend}, as a call of its own.
+     */
+    final class SendAgain extends RuntimeException {
+        private final transient ChatRequest request;
+
+        public SendAgain(ChatRequest request) {
+            super("the answer was thrown away: the request is sent again", null, false, false);
+            this.request = request;
+        }
+
+        public ChatRequest request() {
+            return request;
+        }
+    }
 }

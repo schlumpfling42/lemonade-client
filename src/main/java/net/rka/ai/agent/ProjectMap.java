@@ -24,7 +24,7 @@ import java.util.TreeMap;
  * It is made once per job, in one walk of the folder, in sorted order, so it is the same for the whole job and
  * the model server can keep it in its cache with the rest of the job's opening message.
  */
-final class ProjectMap {
+public final class ProjectMap {
 
     static final int MAX_FILES = 400;
     static final int MAX_CHARS = 8_000;
@@ -43,7 +43,7 @@ final class ProjectMap {
      * the files of all of them (400 files of one other project, 7,800 tokens, and the model took them for its own). Any other folder is
      * mapped as {@link #of(Path)} does.
      */
-    static String of(Path folder, String goal) {
+    public static String of(Path folder, String goal) {
         List<Path> projects = new ArrayList<>();
         try (java.util.stream.Stream<Path> children = Files.list(folder)) {
             for (Path child : children.filter(Files::isDirectory).sorted().toList()) {
