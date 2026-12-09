@@ -45,17 +45,34 @@ class CommandRunnerTest {
     }
 
     @Test
-    void aWindowsCommandIsRunFromAScriptThatIsDeletedWhenItIsDone() throws Exception {
+    void aWindowsCommandGoesToTheShellsInputWithNoScriptFile() throws Exception {
         org.junit.jupiter.api.Assumptions.assumeTrue(CommandRunner.isWindows());
+        // A new script file in the temp folder was scanned before it ran: 11 s for each setup command of a new project
         Path tmp = Path.of(System.getProperty("java.io.tmpdir"));
         long before = scripts(tmp);
 
         List<String> commandLine = CommandRunner.shell("Write-Output 'a \"quoted\" word'");
-        assertEquals(before + 1, scripts(tmp), "the command is written to a script file");
-        assertTrue(commandLine.contains("-File") && !commandLine.contains("-EncodedCommand"), commandLine.toString());
+        assertEquals(before, scripts(tmp), "no script file");
+        assertTrue(commandLine.contains("-Command") && !commandLine.contains("-File") && !commandLine.contains("-EncodedCommand"), commandLine.toString());
+        long start = System.nanoTime();
         String result = CommandRunner.run(commandLine, dir, Duration.ofSeconds(60), chunk -> { });
 
-        assertTrue(result.contains("a \"quoted\" word"), result);
+        assertTrue(result.startsWith("exit code: 0") && result.contains("a \"quoted\" word"), result);
+        assertTrue(System.nanoTime() - start < Duration.ofSeconds(8).toNanos(), "no scan of a new file");
+    }
+
+    @Test
+    void aWindowsCommandWithNonAsciiTextRunsFromAScriptThatIsDeletedWhenItIsDone() throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeTrue(CommandRunner.isWindows());
+        // The shell's input is read in the console's code page, which is not UTF-8 on every machine; a file with a BOM is
+        Path tmp = Path.of(System.getProperty("java.io.tmpdir"));
+        long before = scripts(tmp);
+
+        List<String> commandLine = CommandRunner.shell("Write-Output 'Grüße'");
+        assertEquals(before + 1, scripts(tmp), "the command is written to a script file");
+        String result = CommandRunner.run(commandLine, dir, Duration.ofSeconds(60), chunk -> { });
+
+        assertTrue(result.contains("Grüße"), result);
         assertEquals(before, scripts(tmp), "the script is deleted after the run");
     }
 

@@ -63,30 +63,49 @@ final class CommandRunner {
         return isWindows() ? windowsShell(command) : List.of("/bin/bash", "-c", command);
     }
 
+    /** What every Windows command starts with: PowerShell writes its output in UTF-8, as it is read ({@link #read}), not in the console's code page. */
+    static final String UTF8_OUTPUT = "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8";
+
     /** What every script of a command ends with: the exit code of the command's last statement ({@code -File} always exits 0 otherwise). */
     static final String EXIT_CODE_OF_THE_LAST_STATEMENT =
             "if (-not $?) { if ($LASTEXITCODE -is [int] -and $LASTEXITCODE -ne 0) { exit $LASTEXITCODE } else { exit 1 } }";
-    /** The scripts of commands: they are deleted when the command is done ({@link #run}). */
+    /** The last element of a command line whose rest goes to the process's standard input, not to its arguments ({@link #run}). */
+    static final String STDIN = "\u0000stdin:";
+
+    /**
+     * On Windows the command goes to {@code powershell.exe -Command -} on its standard input, which keeps the text exactly as the model
+     * wrote it. The other ways failed here: {@code -Command} with the text as an argument loses the double quotes (Java does not escape them
+     * the way PowerShell reads them: Select-String -Pattern "a b" arrived as two words); {@code -EncodedCommand} is blocked by this kind of
+     * machine's endpoint protection as soon as the command downloads something ("Cannot run program powershell.exe: Access is denied", for
+     * curl.exe ... -o x.zip); a temporary script file ({@code -File}) is scanned before it runs, 11 to 22 seconds for every new one in the temp
+     * folder, which made each of the four setup commands of a new project take 12 s instead of half a second.
+     */
+    static List<String> windowsShell(String command) {
+        if (!command.chars().allMatch(c -> c < 128)) return scriptShell(command);
+        // A blank line ends a block the command leaves open, as at a prompt; the last line exits with the command's own code
+        return List.of("powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", "-",
+                STDIN + UTF8_OUTPUT + "\n" + command + "\n\n" + EXIT_CODE_OF_THE_LAST_STATEMENT + "\n");
+    }
+
+    /** The scripts of commands with non-ASCII text: they are deleted when the command is done ({@link #run}). */
     static final String SCRIPT_PREFIX = "lc-cmd-";
 
     /**
-     * On Windows the command is run from a temporary script file ({@code powershell.exe -File}). The two simpler ways both failed here:
-     * {@code -Command} loses the double quotes (Java does not escape them the way PowerShell reads them: Select-String -Pattern "a b"
-     * arrived as two words), and {@code -EncodedCommand} is blocked by this kind of machine's endpoint protection as soon as the command
-     * downloads something ("Cannot run program powershell.exe: Access is denied", for curl.exe ... -o x.zip). A file keeps the text exactly
-     * as the model wrote it. UTF-8 with a byte order mark, which Windows PowerShell 5.1 needs to read non-ASCII text.
+     * A command with non-ASCII text (a path with an umlaut) runs from a temporary script file: Windows PowerShell 5.1 reads its standard
+     * input in the console's code page, which is not UTF-8 on every machine, and a file in UTF-8 with a byte order mark is read right
+     * everywhere. Slower (the file is scanned before it runs), but such commands are rare.
      */
-    static List<String> windowsShell(String command) {
+    private static List<String> scriptShell(String command) {
         try {
             Path script = Files.createTempFile(SCRIPT_PREFIX, ".ps1");
-            Files.writeString(script, "﻿" + command + "\n" + EXIT_CODE_OF_THE_LAST_STATEMENT + "\n", java.nio.charset.StandardCharsets.UTF_8);
+            Files.writeString(script, "﻿" + UTF8_OUTPUT + "\n" + command + "\n" + EXIT_CODE_OF_THE_LAST_STATEMENT + "\n", java.nio.charset.StandardCharsets.UTF_8);
             return List.of("powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script.toString());
         } catch (IOException e) {
             throw new java.io.UncheckedIOException("Could not write the script of the command", e);
         }
     }
 
-    /** Deletes the script of a command line made by {@link #windowsShell} (nothing for any other command line). */
+    /** Deletes the script of a command line made by {@link #scriptShell} (nothing for any other command line). */
     private static void discardScript(List<String> commandLine) {
         if (commandLine.size() < 2 || !"-File".equals(commandLine.get(commandLine.size() - 2))) return;
         Path script = Path.of(commandLine.getLast());
@@ -129,13 +148,19 @@ final class CommandRunner {
             throws IOException, InterruptedException {
         Path stdout = Files.createTempFile("tool-out", ".txt");
         Path stderr = Files.createTempFile("tool-err", ".txt");
+        // A command line made by windowsShell ends with the text for the shell's standard input
+        String input = !commandLine.isEmpty() && commandLine.getLast().startsWith(STDIN) ? commandLine.getLast().substring(STDIN.length()) : null;
+        List<String> arguments = input == null ? commandLine : commandLine.subList(0, commandLine.size() - 1);
         try {
-            Process process = new ProcessBuilder(commandLine)
+            Process process = new ProcessBuilder(arguments)
                     .directory(workingDirectory.toFile())
                     .redirectOutput(stdout.toFile())
                     .redirectError(stderr.toFile())
                     .start();
-            process.getOutputStream().close(); // no interactive input: commands that prompt fail fast
+            try (var in = process.getOutputStream()) {
+                // Then no more input: commands that prompt fail fast
+                if (input != null) in.write(input.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            }
             // Wait in short slices; after each, pass on what the process wrote since the last look
             long deadline = System.nanoTime() + timeout.toNanos();
             long[] seen = {0, 0}; // bytes of stdout / stderr already passed on
@@ -203,8 +228,12 @@ final class CommandRunner {
         }
     }
 
+    /**
+     * The output, decoded leniently: a byte that is not UTF-8 (a program writing in the console's code page) becomes a replacement
+     * character. Read strictly, "Grüße" from Windows PowerShell threw MalformedInputException and the command's result was lost.
+     */
     private static String read(Path file) throws IOException {
-        return Files.readString(file, Charset.defaultCharset()).strip();
+        return new String(Files.readAllBytes(file), Charset.defaultCharset()).strip();
     }
 
     /** Keeps the end of long output, where errors and results usually are. */

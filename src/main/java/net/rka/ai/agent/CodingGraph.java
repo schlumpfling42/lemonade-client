@@ -326,12 +326,8 @@ public final class CodingGraph {
      * Paths that don't exist are dropped (a bare file name that fits one file in the folder is accepted).
      */
     public Map<String, Object> pickFiles(State state, String instructions) {
-        // The analysis already said how the job goes; "free" needs no files to start from, so no model call
-        if ("free".equals(state.codingRoute())) return Map.of(State.CODING_PICKS, "", State.CODING_APPROACH, "free");
-        // A new project has no existing file to start from: asking the model to pick from the trusted folder (which holds other
-        // projects) put 7,800 tokens of unrelated code into the plan and cost a model call
-        if (looksLikeNewProject(state.codingGoal())) return Map.of(State.CODING_PICKS, "", State.CODING_APPROACH, "");
-        if (state.codingProjectMap().startsWith("(")) return Map.of(State.CODING_PICKS, "", State.CODING_APPROACH, state.codingRoute().equals("study") ? "study" : "");
+        Map<String, Object> withoutPicks = withoutPicks(state);
+        if (withoutPicks != null) return withoutPicks;
         String problem = "";
         for (int attempt = 1; attempt <= 2; attempt++) {
             String prompt = problem.isEmpty() ? "" : "Your last answer could not be used: " + problem
@@ -354,6 +350,19 @@ public final class CodingGraph {
         }
         return Map.of(State.CODING_STOP_REASON, "could not tell which files the work belongs in (" + problem
                 + "): name the file in your request.");
+    }
+
+    /** How the job goes when no files need picking (no model call), or null when the model picks them. */
+    static Map<String, Object> withoutPicks(State state) {
+        // A new project is always planned, whatever route the analysis chose: on the free route Qwen4 made it its own way, a different
+        // number of steps each run, and once deleted the generated context test to have "one JUnit test". It has no existing file to
+        // start from either: asking the model to pick from the trusted folder (other projects) put 7,800 tokens of unrelated code into
+        // the plan and cost a model call
+        if (looksLikeNewProject(state.codingGoal())) return Map.of(State.CODING_PICKS, "", State.CODING_APPROACH, "");
+        // The analysis already said how the job goes; "free" needs no files to start from, so no model call
+        if ("free".equals(state.codingRoute())) return Map.of(State.CODING_PICKS, "", State.CODING_APPROACH, "free");
+        if (state.codingProjectMap().startsWith("(")) return Map.of(State.CODING_PICKS, "", State.CODING_APPROACH, state.codingRoute().equals("study") ? "study" : "");
+        return null;
     }
 
     private static final java.util.regex.Pattern NEW_PROJECT = java.util.regex.Pattern.compile(

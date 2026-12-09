@@ -614,6 +614,9 @@ variable `{{knowledge}}`. What else is left out of a job to keep it small, and w
 - The roadmap splits a goal only when it asks for separate features: one feature with its usual parts (entity, repository, service, controller, test) is one
   job. Asked four times each, the Book and author-search goals were split 2 and 1 times before that sentence, never after it.
 
+- A goal that asks for a **new project** is always planned, also when the analysis chose the free route (`job_free`, which Qwen4 did): on the free route
+  it made the project a different way each run, in 5 to 9 model calls, and once deleted Spring's generated context test to have "one JUnit test". Planned,
+  four runs in a row took the same 4 model calls (routing, plan, two edits).
 - A goal that asks for a **new project** picks no files (nothing to read, no model call), and a trusted folder that holds **several projects** is mapped as
   one line per project, with the files of the projects the goal names only. (A new project in `C:\Data\Projects` used to get 400 files of another project.)
 - The plan's rules about sections, patches and anchors (3,700 of 5,800 characters, between `[[existing]]` and `[[/existing]]` in the plan prompt) are sent only when
@@ -627,8 +630,11 @@ variable `{{knowledge}}`. What else is left out of a job to keep it small, and w
 - A **failed setup command** does not end the job: the plan is made again with what failed (up to three plans). A command whose output holds a PowerShell error
   record (`CategoryInfo`, `FullyQualifiedErrorId`) failed too, even with exit code 0 (an `Expand-Archive` that threw before a `Remove-Item` that worked). A build error in Maven's form
   `[ERROR] /path/File.java:[6,52] message` is tied to its file like javac's, so the repair can work on it.
-- On Windows a command runs from a temporary script (`powershell.exe -File`): `-Command` loses double quotes and `-EncodedCommand` is refused by
-  endpoint protection as soon as the command downloads something.
+- On Windows a command goes to `powershell.exe -Command -` on its standard input: `-Command` with the text as an argument loses double quotes,
+  `-EncodedCommand` is refused by endpoint protection as soon as the command downloads something, and a temporary script (`-File`) is scanned before it
+  runs, 11 to 22 s for every new one in the temp folder (each of a new project's four setup commands took 12 s; through the input, 0.5 s). A command with
+  non-ASCII text still runs from a script with a BOM, since the input is read in the console's code page. PowerShell writes UTF-8, and the output is
+  decoded leniently (non-UTF-8 output used to throw and lose the result).
 
 A new Spring Boot project with a `GET /hello` and a test went from 794 s and no project (8,200 tokens written) to 140 to 220 s and a project whose test
 passes: with Maven 126 s and 1,200 tokens written; with Gradle (the recipe's default now) five of six first runs worked, the sixth showed two more

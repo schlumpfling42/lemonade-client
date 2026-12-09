@@ -752,6 +752,12 @@ class CodingGraphTest {
     void theApproachNamesPlanStudyOrFree() {
         assertEquals("study", CodingGraph.approachOf("{\"approach\": \"Study\", \"files\": []}"));
         assertEquals("free", CodingGraph.approachOf("Sure: {\"approach\":\"free\"}"));
+        // A new project is planned even when the analysis chose the free route (Qwen4 did, and the free route deleted a generated test)
+        State newProject = new State(Map.of(State.CODING_GOAL, "Create a new Spring Boot project called demo in C:\\Data\\Projects\\demo",
+                AgentGraph.State.CODING_ROUTE, "free"));
+        assertEquals("", CodingGraph.withoutPicks(newProject).get(State.CODING_APPROACH));
+        State openEnded = new State(Map.of(State.CODING_GOAL, "Find out why the build of the existing project fails", AgentGraph.State.CODING_ROUTE, "free"));
+        assertEquals("free", CodingGraph.withoutPicks(openEnded).get(State.CODING_APPROACH));
         assertEquals("", CodingGraph.approachOf("{\"approach\": \"plan\"}"));
         assertEquals("", CodingGraph.approachOf("{\"approach\": \"whatever\"}"));
         assertEquals("", CodingGraph.approachOf("no json"));
