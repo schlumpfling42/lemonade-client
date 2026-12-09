@@ -379,8 +379,16 @@ public final class Agent implements AutoCloseable {
      * time and tokens of a local model.
      */
     static java.util.Map<String, Object> reasoningParameters() {
-        String effort = Env.get("MODEL_REASONING_EFFORT", "low").strip();
-        return Sampling.with(effort.isEmpty() ? java.util.Map.of() : java.util.Map.of("chat_template_kwargs", java.util.Map.of("reasoning_effort", effort)));
+        return Effort.defaultExtra(defaultEffort(), Effort.inTemplate());
+    }
+
+    /** The default effort as the OpenAI {@code reasoning_effort} field (Magnitude and others), or null when it goes in the template. */
+    static String reasoningEffort() {
+        return Effort.defaultField(defaultEffort(), Effort.inTemplate());
+    }
+
+    private static String defaultEffort() {
+        return Env.get("MODEL_REASONING_EFFORT", "low").strip();
     }
 
     /** The model server's context window ({@code MODEL_CONTEXT_TOKENS}, default 16384). */
@@ -434,6 +442,7 @@ public final class Agent implements AutoCloseable {
                     .timeout(modelTimeout())         // local models can be slow: long prompts, long files to write
                     .maxTokens(maxOutputTokens())    // a runaway reply (a whole big file) stops instead of running for minutes
                     .parallelToolCalls(true)         // several reads in one answer; a request that needs one call turns it off (SingleCall)
+                    .reasoningEffort(reasoningEffort())
                     .customParameters(reasoningParameters())
                     .listeners(listeners)
                     .build(), live);
@@ -449,6 +458,7 @@ public final class Agent implements AutoCloseable {
                     .timeout(modelTimeout())
                     .maxTokens(maxOutputTokens())
                     .parallelToolCalls(true)
+                    .reasoningEffort(reasoningEffort())
                     .customParameters(reasoningParameters())
                     .listeners(listeners)
                     .build();

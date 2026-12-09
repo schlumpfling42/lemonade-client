@@ -414,7 +414,7 @@ Set these as environment variables or in a `.env` file in the project folder (en
 |-----------------------|--------------------------------------|--------------------------------------|
 | `LEMONADE_BASE_URL`   | `http://127.0.0.1:13305/api/v1`      | Lemonade server (use the remote host) |
 | `LEMONADE_MODEL`      | `user.gpt-oss-20b`                   | Any model id from `/api/v1/models` (needs tool calling) |
-| `LEMONADE_API_KEY`    | `lemonade`                           | Only if your server requires a key   |
+| `LEMONADE_API_KEY`    | `lemonade`                           | Only if your server requires a key (Magnitude does from other devices: Settings → Network access). A variable of the same name in your Windows environment wins over `.env` |
 | `LANGSMITH_API_KEY`   | *(unset = LangSmith off)*            | LangSmith API key                    |
 | `LANGSMITH_PROJECT`   | `lemonade-client`                  | LangSmith project name               |
 | `LOCAL_TRACES`        | `true`                               | Write traces to local JSONL files    |
@@ -431,7 +431,8 @@ Set these as environment variables or in a `.env` file in the project folder (en
 | `AGENT_LOG_DIR` | `TRACE_DIR` (`traces`)                     | Folder of the daily `agent-YYYY-MM-DD.log` |
 | `AGENT_LOG_CONSOLE` | `true`                                 | Also print the log lines to the console |
 | `CODING_PLAN_EFFORT` / `CODING_WRITE_EFFORT` | `low` / `low`                            | The reasoning effort of a coding job's plan, and of its edits and repairs (the checks use `CODING_DECIDING_EFFORT`, `medium`) |
-| `MODEL_REASONING_EFFORT` | `low`                            | How hard a reasoning model thinks (`low`, `medium`, `high`; empty sends nothing), sent as `chat_template_kwargs.reasoning_effort`; low keeps the thinking short |
+| `MODEL_REASONING_EFFORT` | `low`                            | How hard a reasoning model thinks (`low`, `medium`, `high`; empty sends nothing); low keeps the thinking short |
+| `MODEL_EFFORT_FIELD` | `reasoning_effort`                     | Where the effort goes: `reasoning_effort` (the OpenAI field, which Magnitude maps to the model's own levels) or `chat_template_kwargs` (a llama.cpp chat template variable, for Lemonade). Magnitude hands `chat_template_kwargs` to the template unchanged, and Qwen4's refuses `medium` (HTTP 400) |
 | `MODEL_MAX_OUTPUT_TOKENS` | `8192`                           | Longest reply the model may write; a runaway rewrite stops after a few minutes instead of running into the timeout |
 | `MODEL_TIMEOUT_MINUTES` | `15`                               | How long one model reply may take (a long file written on a local model needs minutes) |
 | `MODEL_CONTEXT_TOKENS` | `16384`                             | The model server's context size; each request is shortened to fit it |
@@ -443,6 +444,12 @@ Set these as environment variables or in a `.env` file in the project folder (en
 | `CODING_COMMAND_TIMEOUT_SECONDS` | `600`                      | Commands of a coding job are stopped after this |
 | `COMMAND_MAX_OUTPUT_CHARS` | `8000`                          | Longer command output keeps only the end |
 | `LANGSMITH_ENDPOINT`  | `https://api.smith.langchain.com`    | Use `https://eu.api.smith.langchain.com` for EU |
+
+**Magnitude** works the same way, at port 10100: `LEMONADE_BASE_URL=http://<host>:10100/inference/v1`, `LEMONADE_MODEL` the exact
+`id` from `/inference/v1/models` (e.g. `hf:ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF/Qwen4-35B-A3B-GSQ-RCO-IQ2_S-00001-of-00002.gguf`), and
+`LEMONADE_API_KEY` the key of Settings → Network access (only the machine running Magnitude, or an SSH tunnel, needs none). Leave
+`MODEL_EFFORT_FIELD` at its default. With Qwen4 35B-A3B the reactive Spring Boot creation took 92 s and the R2DBC Book feature 240 s
+(Inkling 2 Mini on Lemonade: about 210 s and 440 s); it writes about 22 tokens a second and reads about 325.
 
 ## Run
 

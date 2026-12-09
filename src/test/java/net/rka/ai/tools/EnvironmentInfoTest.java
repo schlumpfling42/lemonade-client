@@ -79,4 +79,15 @@ class EnvironmentInfoTest {
         assertFalse(EnvironmentInfo.isProbe("node --version; rm x"));
         assertFalse(EnvironmentInfo.isProbe("npm install"));
     }
+
+    @Test
+    void aMissingProgramInTheShellsOwnWordsIsAMissingToolAndAnyOtherNotFoundIsNot() {
+        assertTrue(EnvironmentInfo.looksLikeMissingTool("'mvn' is not recognized as an internal or external command,"));
+        assertTrue(EnvironmentInfo.looksLikeMissingTool("mvn: The term 'mvn' is not recognized as a name of a cmdlet, function, script file"));
+        assertTrue(EnvironmentInfo.looksLikeMissingTool("bash: mvn: command not found"));
+        assertTrue(EnvironmentInfo.looksLikeMissingTool("exit code: 127\nsh: 1: mvn: not found\n"));
+        // A failed R2DBC test of the Qwen4 run: the build was taken for a missing tool and not repaired
+        assertFalse(EnvironmentInfo.looksLikeMissingTool("ERROR : [7e5ad4a2] 500 Server Error; Table \"book\" not found (candidates are: \"BOOK\")"));
+        assertFalse(EnvironmentInfo.looksLikeMissingTool("GET /books/99 → 404 Not Found"));
+    }
 }

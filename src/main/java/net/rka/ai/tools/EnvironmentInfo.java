@@ -111,12 +111,20 @@ public final class EnvironmentInfo {
         return command != null && PROBES.contains(TrustedCommands.normalize(command));
     }
 
-    /** True if the output looks like a command that isn't installed (Windows or POSIX wording). */
+    /**
+     * True if the output looks like a command that isn't installed, in a shell's own words: Windows ("'mvn' is not recognized as an internal
+     * or external command", PowerShell's "The term 'mvn' is not recognized as a name of a cmdlet"), bash ("mvn: command not found") or sh
+     * ("sh: 1: mvn: not found"). Not any "not found": a failed test's log said {@code Table "book" not found}, the job took the build for a
+     * missing tool and did not repair the test.
+     */
     public static boolean looksLikeMissingTool(String output) {
         if (output == null) return false;
-        String text = output.toLowerCase();
-        return text.contains("is not recognized") || text.contains("command not found") || text.contains("not found");
+        String text = output.toLowerCase(java.util.Locale.ROOT);
+        return text.contains("is not recognized as") || text.contains("command not found") || SHELL_NOT_FOUND.matcher(text).find();
     }
+
+    /** sh / dash: "sh: 1: mvn: not found", a line of its own. */
+    private static final java.util.regex.Pattern SHELL_NOT_FOUND = java.util.regex.Pattern.compile("(?m)^(?:\\S*sh|\\S+): (?:\\d+: )?[\\w.\\-/]+: not found\\s*$");
 
     private String readFreshCache() {
         try {

@@ -36,10 +36,11 @@ class OutputBudgetTest {
 
     @Test
     void aSingleCallTurnsParallelCallsOffAndKeepsTheEffort() {
-        OpenAiChatRequestParameters one = SingleCall.parameters(Effort.parameters("low"));
+        OpenAiChatRequestParameters one = SingleCall.parameters(Effort.parameters("low", true));
 
         assertEquals(Boolean.FALSE, one.parallelToolCalls());
         assertEquals(Map.of("reasoning_effort", "low"), one.customParameters().get("chat_template_kwargs"));
+        assertEquals("low", SingleCall.parameters(Effort.parameters("low", false)).reasoningEffort(), "the OpenAI field is kept too");
         assertEquals(Boolean.FALSE, SingleCall.parameters(null).parallelToolCalls());
 
         // the request keeps it when its own fields (tools, limit) are set as well

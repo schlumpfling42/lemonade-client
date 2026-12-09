@@ -1815,13 +1815,14 @@ public final class CodingGraph {
             long started = System.currentTimeMillis();
             String result = run(state, command, id + "-" + (i + 1));
             if (!ranWithExitCodeZero(result)) {
+                // Only failed commands: a passing build may well print "not found" somewhere in its log. Judged on what the command printed,
+                // before the test reports' messages are added (a test's log said "Table "book" not found")
+                boolean gone = EnvironmentInfo.looksLikeMissingTool(result);
                 // The console of a failed test says where, not why: the test reports have the message and the application's log
                 String reports = testFailures(state, command, started);
                 if (!reports.isEmpty()) result = result + "\n\n" + reports;
                 failed++;
                 failedOutput.append(result).append('\n');
-                // Only failed commands: a passing build may well print "not found" somewhere in its log
-                boolean gone = EnvironmentInfo.looksLikeMissingTool(result);
                 missingTool |= gone;
                 if (gone) missing++;
             }

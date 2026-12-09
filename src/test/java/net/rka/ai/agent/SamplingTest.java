@@ -18,9 +18,22 @@ class SamplingTest {
     }
 
     @Test
-    void aRequestWithAnEffortStillCarriesTopK() {
-        var parameters = Effort.parameters("high");
+    void aRequestWithAnEffortInTheTemplateStillCarriesTopK() {
+        var parameters = Effort.parameters("high", true);
 
+        assertEquals(Map.of("reasoning_effort", "high"), parameters.customParameters().get("chat_template_kwargs"));
         assertTrue(Sampling.topK() <= 0 || parameters.customParameters().containsKey("top_k"), parameters.customParameters().toString());
+    }
+
+    @Test
+    void anEffortAsTheOpenAiFieldLeavesTheModelsExtraFieldsAlone() {
+        // Magnitude: reasoning_effort is read and mapped; in chat_template_kwargs Qwen4's template refused "medium" (HTTP 400)
+        var parameters = Effort.parameters("medium", false);
+
+        assertEquals("medium", parameters.reasoningEffort());
+        assertTrue(parameters.customParameters() == null || parameters.customParameters().isEmpty(), "no extra fields of its own: the model's (top_k) stay");
+        assertEquals(null, Effort.defaultField("low", true));
+        assertEquals("low", Effort.defaultField("low", false));
+        assertEquals(null, Effort.defaultExtra("low", false).get("chat_template_kwargs"));
     }
 }
